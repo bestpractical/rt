@@ -308,8 +308,10 @@ sub ParseByTimeParseDate {
         return $date;
     }
 
-    # apply timezone offset
-    $date -= ($self->Localtime( $args{Timezone}, $date ))[9];
+    # apply timezone offset, looking it up at the estimated UTC time as the
+    # naive epoch can fall in a different DST period
+    my $offset = ($self->Localtime( $args{Timezone}, $date ))[9];
+    $date -= ($self->Localtime( $args{Timezone}, $date - $offset ))[9];
 
     return $date;
 }
