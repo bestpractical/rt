@@ -28,16 +28,32 @@ F<RT_SiteConfig.pm>:
 Using a dedicated secret avoids coupling application-level cryptography to
 the database credential. Set it before any user enrolls in MFA.
 
-Changing the secret key (or changing C<$DatabasePassword> while
-C<$SecretKey> is empty) invalidates outstanding password-reset and
-MFA-reset links, and makes every stored TOTP secret undecryptable.
+=head3 Changing the Secret Key
 
-For the same reason, MFA enrollment does not carry over when migrating data
+When C<$SecretKey> is empty, RT uses C<$DatabasePassword> as the key, so
+setting C<$SecretKey> for the first time or changing C<$DatabasePassword>
+while it's empty also changes the key.
+
+After a change, RT can no longer decrypt stored TOTP secrets. Enrolled
+users fail MFA, RT logs "Failed to decrypt TOTP secret for user #I<N>:
+SecretKey may have changed since enrollment", and repeated failures
+trigger the L</Failed-Attempt Lockout>. To keep existing enrollments,
+stop RT, change the key on every server sharing the database, and run
+F<sbin/rt-rotate-secret-key> before starting RT again. Otherwise each
+enrolled user must reset MFA (see L</User Experience>).
+
+Password-reset and MFA-reset links sent before the change stop working
+either way; users can request new ones.
+
+=head3 Migrating Data
+
+MFA enrollment does not carry over when migrating data
 with F<rt-importer> or C<rt-serializer --format JSON>: TOTP secrets are
 dropped and enrolled users enroll again at their next login. A C<--clone>
 import keeps them, which only works if the new instance uses the same
 C<$SecretKey> (or the same C<$DatabasePassword> while C<$SecretKey> is
-empty).
+empty). If it doesn't, run F<sbin/rt-rotate-secret-key> on the new
+instance with the source instance's key.
 
 =head2 Password Policy
 
