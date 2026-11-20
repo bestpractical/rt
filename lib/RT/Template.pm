@@ -836,6 +836,9 @@ L<RT::Action::CreateTickets> runs as the system user, so a directive naming
 another queue, or a ticket by id in another queue, would otherwise act outside
 the queue whose C<ModifyTemplate> right allowed the template to be written.
 
+Link fields are deliberately not confined, so workflows can link to tickets in
+other queues. See the Rights section in L<RT::Action::CreateTickets>.
+
 C<ModifyTemplate> granted globally is already permission to act on every queue, so
 a user who holds it is exempt, as are global templates, which require it to
 write. C<Perl> templates are exempt because if a user has C<ExecuteCode>, they
