@@ -76,10 +76,14 @@ Init(
     'verbose|v',
     'links-only',
     'cgm-only',
+    'batch-size=i',
     'quiet',
 );
 
 Pod::Usage::pod2usage( { verbose => 2 } ) unless $opt{check};
+
+die "--batch-size must be a positive integer\n"
+    if defined $opt{'batch-size'} && $opt{'batch-size'} < 1;
 
 usage_warning() if $opt{'resolve'} && !$opt{'force'};
 
@@ -1410,19 +1414,42 @@ sub check_integrity {
 
     my $res = 1;
 
-    my $sth = execute_query( $query, @binds );
-    while ( my ($sid, @set) = $sth->fetchrow_array ) {
-        $res = 0;
+    my $batch_size = $opt{'batch-size'};
+    my $last_id    = 0;
+    while (1) {
+        my $batch_query = $query;
+        my @batch_binds = @binds;
 
-        unless ( $opt{quiet} ) {
-            print STDERR "Record #$sid in $stable references a nonexistent record in $ttable\n";
-            for ( my $i = 0; $i < @scols; $i++ ) {
-                print STDERR "\t$scols[$i] => '$set[$i]' => $tcols[$i]\n";
-            }
-            print STDERR "\t". describe( $stable, $sid ) ."\n";
+        # Page by id. Repeating a plain LIMIT query would return the same rows
+        # forever, since check mode deletes nothing and resolving keeps
+        # declined records; OFFSET would skip rows as resolving deletes them.
+        if ( $batch_size ) {
+            $batch_query .= " AND s.id > ? ORDER BY s.id";
+            push @batch_binds, $last_id;
+            $RT::Handle->ApplyLimits( \$batch_query, $batch_size );
         }
-        $args{'action'}->( $sid, map { $scols[$_] => $set[$_] } (0 .. (@scols-1)) )
-            if $args{'action'};
+
+        my $sth  = execute_query( $batch_query, @batch_binds );
+        my $rows = 0;
+        while ( my ($sid, @set) = $sth->fetchrow_array ) {
+            $res = 0;
+            $rows++;
+            $last_id = $sid;
+
+            # Oracle's ApplyLimits appends a limitrownum column.
+            splice @set, scalar @scols;
+
+            unless ( $opt{quiet} ) {
+                print STDERR "Record #$sid in $stable references a nonexistent record in $ttable\n";
+                for ( my $i = 0; $i < @scols; $i++ ) {
+                    print STDERR "\t$scols[$i] => '$set[$i]' => $tcols[$i]\n";
+                }
+                print STDERR "\t". describe( $stable, $sid ) ."\n";
+            }
+            $args{'action'}->( $sid, map { $scols[$_] => $set[$_] } (0 .. (@scols-1)) )
+                if $args{'action'};
+        }
+        last unless $batch_size && $rows == $batch_size;
     }
     return $res;
 }
@@ -1701,5 +1728,12 @@ records or resurrect accidentally deleted.
     don't print details of each invalid record to STDERR, useful when
     running from cron; the exit code still reports whether invalid
     records were found
+
+=item batch-size
+
+    when checking that referenced records exist, fetch invalid records in
+    batches of this size instead of all at once, to limit memory use on
+    databases with many invalid records; all invalid records are still
+    checked
 
 =back
