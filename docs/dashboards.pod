@@ -270,6 +270,47 @@ email.
 This feature requires the F<rt-email-dashboards> script to be scheduled in
 C<cron> as described in RT's F<README> file.
 
+=head3 Checking Subscriptions for Problems
+
+A subscription can stop working without anyone noticing. If the
+subscriber loses the right to see the dashboard, leaves the group that
+owns it, or is made unprivileged, F<rt-email-dashboards> either skips the
+subscription or emails a "Permission Denied" page in place of the
+dashboard, and logs nothing to explain why.
+
+The L<rt-check-dashboard-subscriptions> tool finds these subscriptions.
+Run it as a user who can read RT's configuration:
+
+    /opt/rt6/sbin/rt-check-dashboard-subscriptions
+
+For each subscription with a problem, it prints the subscriber, the
+dashboard, and the cause, such as a missing C<SeeDashboard> right or a
+dashboard that was deleted or disabled. If those checks pass, it then
+renders the dashboard as the subscriber, the same way
+F<rt-email-dashboards> does, to catch problems the rights checks cannot,
+such as a saved search on the dashboard that the subscriber cannot load.
+
+Useful options:
+
+=over 4
+
+=item * C<--user NAME> checks only that user's subscriptions.
+
+=item * C<--no-render> skips the render, which runs every search on each
+dashboard and can be slow on large systems.
+
+=item * C<--render-recipients> renders subscriptions that use the
+recipient's context once per recipient, as F<rt-email-dashboards> does.
+
+=item * C<--include-disabled> also checks disabled subscriptions.
+
+=back
+
+The tool exits with status 0 when it finds no problems and 1 otherwise,
+so you can run it from C<cron> or a monitoring system. Any warning logged
+while rendering a dashboard is reported, including ones unrelated to
+rights.
+
 =head2 Dashboard Rights
 
 RT has a comprehensive rights system for dashboards that allows you to control who
