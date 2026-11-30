@@ -119,4 +119,43 @@ my $ticket = RT::Test->create_ticket( Queue => 'General', Subject => 'test ticke
     RT::Test->db_is_valid;
 }
 
+diag "batch-size and quiet options";
+{
+    my $cf = RT::Test->load_or_create_custom_field(
+        Name  => 'batched',
+        Queue => 0,
+        Type  => 'FreeformSingle',
+    );
+
+    for my $i ( 1 .. 5 ) {
+        my $t = RT::Test->create_ticket( Queue => 'General', Subject => "batch ticket $i" );
+        my ( $ret, $msg ) = $t->AddCustomFieldValue( Field => $cf, Value => "value$i" );
+        ok( $ret, $msg );
+    }
+    RT::Test->db_is_valid;
+
+    my $txns = RT::Transactions->new( RT->SystemUser );
+    $txns->Limit( FIELD => 'Type',  VALUE => 'CustomField' );
+    $txns->Limit( FIELD => 'Field', VALUE => $cf->id );
+    my @txn_ids = sort { $a <=> $b } map { $_->id } @{ $txns->ItemsArrayRef };
+    is( scalar @txn_ids, 5, 'five custom field transactions' );
+
+    $RT::Handle->dbh->do( "DELETE FROM CustomFields where id=" . $cf->id );
+    $RT::Handle->dbh->do( "DELETE FROM ObjectCustomFieldValues where CustomField=" . $cf->id );
+
+    my ( $ecode, $res ) = RT::Test->run_validator( 'batch-size' => 2 );
+    isnt( $ecode, 0, 'non-zero exit code with batch-size smaller than the number of bad records' );
+    my @reported = sort { $a <=> $b }
+        $res =~ /^Record #(\d+) in Transactions references a nonexistent record in CustomFields$/mg;
+    is_deeply( \@reported, \@txn_ids, 'every bad transaction reported once across batches' );
+
+    ( $ecode, $res ) = RT::Test->run_validator( quiet => 1 );
+    isnt( $ecode, 0, 'non-zero exit code in quiet mode' );
+    unlike( $res, qr/references a nonexistent record/, 'quiet mode omits invalid record details' );
+
+    ( $ecode, $res ) = RT::Test->run_validator( resolve => 1, 'batch-size' => 2 );
+    isnt( $ecode, 0, 'non-zero exit code when resolving in batches' );
+    RT::Test->db_is_valid;
+}
+
 done_testing;
