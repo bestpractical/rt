@@ -115,6 +115,37 @@ sub expand_field {
 
             push @{ $result }, values %values if %values;
         }
+    } elsif ( $field =~ m/^CustomField\.(?:\{(.+)\}|(.+))$/ ) {
+        my $cf_name = defined $1 ? $1 : $2;
+        my $cf = $item->LoadCustomFieldByIdentifier($cf_name);
+        if ( $cf && $cf->id ) {
+            my $values = {
+                %{ $self->_expand_object($cf, 'CustomFields', $param_prefix) },
+                name   => $cf->Name,
+                values => [],
+            };
+            my $ocfvs = $cf->ValuesForObject($item);
+            my $type  = $cf->Type;
+            while ( my $ocfv = $ocfvs->Next ) {
+                my $content = $ocfv->Content;
+                if ( $type eq 'DateTime' ) {
+                    $content = format_datetime($content);
+                }
+                elsif ( $type eq 'Image' or $type eq 'Binary' ) {
+                    $content = {
+                        content_type => $ocfv->ContentType,
+                        filename     => $content,
+                        _url         => RT::REST2->base_uri . "/download/cf/" . $ocfv->id,
+                    };
+                }
+                push @{ $values->{values} }, $content;
+            }
+            if (ref $result eq 'ARRAY') {
+                push @{ $result }, $values;
+            } else {
+                $result = $values;
+            }
+        }
     } elsif ($field eq 'ContentLength' && $item->can('ContentLength')) {
         $result = $item->ContentLength;
     } elsif ($field eq 'Content' && $item->isa('RT::Transaction')) {

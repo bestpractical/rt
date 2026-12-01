@@ -186,7 +186,11 @@ sub serialize {
                 }
                 else {
                     my $field_result = $self->expand_field($item, $field);
-                    $result->{$field} = $field_result if defined $field_result;
+                    if ( $field =~ m/^CustomField\./ ) {
+                        push @{$result->{CustomFields}}, $field_result if defined $field_result;
+                    } else {
+                        $result->{$field} = $field_result if defined $field_result;
+                    }
                 }
             }
         }
