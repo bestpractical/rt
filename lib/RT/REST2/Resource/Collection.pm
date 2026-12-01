@@ -154,7 +154,7 @@ sub serialize {
     my $self = shift;
     my $collection = $self->collection;
     my @results;
-    my @fields = defined $self->request->param('fields') ? split(/,/, $self->request->param('fields')) : ();
+    my @fields = defined $self->request->param('fields') ? split(/,/, decode_utf8($self->request->param('fields'))) : ();
 
     while (my $item = $collection->Next) {
         my $result = $self->serialize_record( $item->UID );

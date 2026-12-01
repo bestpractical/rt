@@ -53,6 +53,7 @@ use warnings;
 use Moose;
 use MooseX::NonMoose;
 use namespace::autoclean;
+use Encode qw( decode_utf8 );
 use RT::REST2::Util qw(expand_uid format_datetime custom_fields_for);
 
 extends 'Web::Machine::Resource';
@@ -202,7 +203,7 @@ sub _expand_object {
 
     my $result      = expand_uid( $object->UID ) or return;
     my $param_field = $param_prefix . '[' . $field . ']';
-    my @subfields   = split( /,/, $self->request->param($param_field) || '' );
+    my @subfields   = split( /,/, decode_utf8($self->request->param($param_field)) || '' );
 
     for my $subfield (@subfields) {
         my $subfield_result = $self->expand_field( $object, $subfield, $param_field );
