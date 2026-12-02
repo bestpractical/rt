@@ -1,7 +1,12 @@
 use strict;
 use warnings;
 
-use RT::Test tests => undef;
+use RT::Test tests => undef, config => q{
+    Set( %CustomFieldGroupings,
+        'RT::Ticket' => { 'General'        => [ Links => ['Ticket Links CF'] ] },
+        'RT::Asset'  => { 'General assets' => [ Links => ['Asset Links CF'] ] },
+    );
+};
 my ($baseurl, $m) = RT::Test->started_ok;
 
 ok $m->login, 'logged in';
@@ -98,6 +103,59 @@ diag "check that we have the CF on the create"
     $m->follow_link( text => 'Custom Fields');
     $m->content_lacks('Test Set Initial CF', 'has no CF edit field');
     $m->content_lacks('Multi Set Initial CF', 'has no CF edit field');
+}
+
+diag "check that we have Links grouping CFs on the create pages"
+    ." when user has SetInitialCustomField but no SeeCustomField";
+{
+    my $ticket_cf = RT::CustomField->new( RT->SystemUser );
+    my ( $ret, $msg ) = $ticket_cf->Create( Name => 'Ticket Links CF', Queue => 0, Type => 'FreeformSingle' );
+    ok $ret, "created CF Ticket Links CF: $msg";
+
+    my $asset_cf = RT::CustomField->new( RT->SystemUser );
+    ( $ret, $msg ) = $asset_cf->Create(
+        Name       => 'Asset Links CF',
+        LookupType => RT::Asset->CustomFieldLookupType,
+        Type       => 'FreeformSingle',
+    );
+    ok $ret, "created CF Asset Links CF: $msg";
+    ( $ret, $msg ) = $asset_cf->AddToObject( RT::Catalog->new( RT->SystemUser ) );
+    ok $ret, "applied CF Asset Links CF: $msg";
+
+    RT::Test->set_rights(
+        {   Principal => $tester->PrincipalObj,
+            Right     => [qw(SeeQueue ShowTicket CreateTicket ShowCatalog ShowAsset CreateAsset SetInitialCustomField)],
+        },
+    );
+
+    $m->get_ok('/Ticket/Create.html?Queue=General');
+    my $ticket_field = "Object-RT::Ticket--CustomField:Links-" . $ticket_cf->id . "-Value";
+    ok $m->form_name('TicketCreate')->find_input($ticket_field), 'has ticket Links CF input';
+    $m->submit_form(
+        form_name => 'TicketCreate',
+        fields    => { Subject => 'test links cf', $ticket_field => 'ticket links value' },
+        button    => 'SubmitTicket',
+    );
+    my ($ticket_id) = $m->content =~ /Ticket (\d+) created/;
+    ok $ticket_id, 'created ticket';
+    my $ticket = RT::Ticket->new( RT->SystemUser );
+    $ticket->Load($ticket_id);
+    is $ticket->FirstCustomFieldValue('Ticket Links CF'), 'ticket links value', 'ticket Links CF set on create';
+
+    my $catalog = RT::Catalog->new( RT->SystemUser );
+    $catalog->Load('General assets');
+    $m->get_ok( '/Asset/Create.html?Catalog=' . $catalog->id );
+    my $asset_field = "Object-RT::Asset--CustomField:Links-" . $asset_cf->id . "-Value";
+    ok $m->form_name('CreateAsset')->find_input($asset_field), 'has asset Links CF input';
+    $m->submit_form(
+        form_name => 'CreateAsset',
+        fields    => { Name => 'test links cf', $asset_field => 'asset links value' },
+    );
+    my ($asset_id) = $m->content =~ /Asset #(\d+) created/;
+    ok $asset_id, 'created asset';
+    my $asset = RT::Asset->new( RT->SystemUser );
+    $asset->Load($asset_id);
+    is $asset->FirstCustomFieldValue('Asset Links CF'), 'asset links value', 'asset Links CF set on create';
 }
 
 done_testing;
