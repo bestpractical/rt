@@ -48,6 +48,7 @@
 <%args>
 $Object         => undef
 $CustomFields   => undef
+$CategoryObj    => undef
 $ARGSRef        => $DECODED_ARGS
 </%args>
 <%init>
@@ -145,8 +146,10 @@ foreach my $exclude_type ( keys %exclude_links ) {
 
   <& /Elements/EditCustomFields,
         Object          => $Object,
+        CategoryObj     => $CategoryObj,
         Grouping        => 'Links',
         InTable         => 1,
+        ForCreation     => $id eq 'new' ? 1 : 0,
         ($CustomFields
             ? (CustomFields => $CustomFields)
             : ()),

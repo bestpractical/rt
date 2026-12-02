@@ -87,7 +87,8 @@
         <&| /Widgets/TitleBox, title => loc("Links"), class => "asset-links", title_class => "inverse" &>
           <& /Elements/AddLinks,
             Object          => $asset,
-            CustomFields    => $catalog->AssetCustomFields
+            CustomFields    => $catalog->AssetCustomFields,
+            CategoryObj     => $catalog,
           &>
         </&>
       </div>
