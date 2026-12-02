@@ -3223,7 +3223,7 @@ Set(
                     Layout   => 'col-md-6',
                     Elements => [
                         [ 'Basics', { Name => 'CustomFieldCustomGroupings' } ],
-                        [ 'People',  'Links', 'Submit' ],
+                        [ 'People', 'Dates', 'Links', 'Submit' ],
                     ],
                 },
             ],
@@ -4845,6 +4845,13 @@ Specify a list of Asset custom fields to show in "Basics" widget on create.
 e.g.
 
 Set( $AssetBasicCustomFieldsOnCreate, [ 'foo', 'bar' ] );
+
+When set, it takes precedence over the C<Basics> grouping of
+L</%CustomFieldGroupings> on asset create, so custom fields in that
+grouping are not shown there.
+
+This option is deprecated and will be removed in RT 6.2. Use the
+C<Basics> grouping of L</%CustomFieldGroupings> for C<RT::Asset> instead.
 
 =cut
 

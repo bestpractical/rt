@@ -52,6 +52,16 @@
     <& /Elements/EmailInput, Name => $role, Size => undef, Default => $ARGS{$role}, Autocomplete => 1, ($object->Role($role)->{Single} ? (AutocompleteNobody => 1, AutocompleteReturn => 'Name') : (AutocompleteType => 'Principals', AutocompleteMultiple => 1)) &>
   </&>
 % }
+% unless ( $AssetObj->Id ) {
+  <& /Elements/EditCustomFields,
+      Object       => $AssetObj,
+      CategoryObj  => $CatalogObj,
+      CustomFields => $CatalogObj->AssetCustomFields,
+      Grouping     => 'People',
+      InTable      => 1,
+      ForCreation  => 1,
+  &>
+% }
 
 <%init>
 my $object = $AssetObj->Id ? $AssetObj : $CatalogObj;

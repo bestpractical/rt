@@ -1379,6 +1379,19 @@ our %META;
             my $groups = $config->Get('CustomFieldGroupings') || {};
             my $merged = $config->_CanonicalizeCustomFieldGroupings($groups);
             $config->Set( CustomFieldGroupings => %{ $config->_FlattenCustomFieldGroupings($merged) } );
+
+            if ( grep {defined} @{ $config->Get('AssetBasicCustomFieldsOnCreate') || [] } ) {
+                my $asset_groups = $config->Get('CustomFieldGroupings')->{'RT::Asset'} || {};
+                for my $category ( sort keys %$asset_groups ) {
+                    my %grouping_cfs = @{ $asset_groups->{$category} };
+                    if ( $grouping_cfs{Basics} && @{ $grouping_cfs{Basics} } ) {
+                        RT->Logger->warning(
+                                  "Both \$AssetBasicCustomFieldsOnCreate and \%CustomFieldGroupings{'RT::Asset'}"
+                                . "{$category}{Basics} are set; custom fields in the Basics grouping are not "
+                                . "shown on asset create" );
+                    }
+                }
+            }
         },
     },
     CustomDateRanges => {
@@ -1737,6 +1750,12 @@ our %META;
     },
     ServiceAgreements => {
         Type => 'HASH',
+    },
+    AssetBasicCustomFieldsOnCreate => {
+        Deprecated => {
+            Remove => '6.2',
+            Detail => "Use the Basics grouping of %CustomFieldGroupings for RT::Asset instead.",
+        },
     },
     AssetHideSimpleSearch => {
         Widget => '/Widgets/Form/Boolean',

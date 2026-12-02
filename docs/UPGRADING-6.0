@@ -730,4 +730,25 @@ L<RT::Action::CreateTickets>.
 
 =back
 
+=head1 UPGRADING FROM 6.0.4
+
+=over
+
+=item Asset Custom Fields in Core Groupings on Create
+
+Asset custom fields in the C<Basics>, C<People>, and C<Dates> groupings of
+C<%CustomFieldGroupings> are now shown on asset create. Custom fields in the
+C<Dates> grouping are shown in a new C<Dates> widget, which is part of the
+default asset Create page layout. If you customized that layout, add the
+C<Dates> widget to it to set these custom fields on create.
+
+C<$AssetBasicCustomFieldsOnCreate> is deprecated and will be removed in RT
+6.2. To show custom fields in the Basics widget on create, add them to the
+C<Basics> grouping for C<RT::Asset> instead. Note that the grouping also
+applies to asset display and modify pages. While
+C<$AssetBasicCustomFieldsOnCreate> is set, it takes precedence over the
+C<Basics> grouping on create.
+
+=back
+
 =cut
