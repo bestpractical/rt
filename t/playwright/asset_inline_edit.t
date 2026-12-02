@@ -92,7 +92,8 @@ diag "Create with CFs in other groups";
 {
     ok apply_cfs($purchased), "Applied CF";
 
-    my $cf_height_name = "Object-RT::Asset--CustomField-" . $height->id . "-Value";
+    my $cf_height_name    = "Object-RT::Asset--CustomField-" . $height->id . "-Value";
+    my $cf_purchased_name = "Object-RT::Asset--CustomField:Dates-" . $purchased->id . "-Value";
 
     my $create_link = $p->find_element(q{//a[@id='assets-create']});
     $p->get_ok( $create_link->getAttribute('href') . '?Catalog=' . $catalog->id );
@@ -100,14 +101,15 @@ diag "Create with CFs in other groups";
         {
             form_name => 'CreateAsset',
             fields    => {
-                Name            => 'Chair',
-                $cf_height_name => '23',
+                Name               => 'Chair',
+                $cf_height_name    => '23',
+                $cf_purchased_name => '2015',
             },
         },
         'Submit create form'
     );
     $p->text_like( qr/Asset .* created/, "Found created message" );
-    $p->content_unlike( qr/Purchased.*?must match.*?Year/, "Lacks validation error for Purchased" );
+    is( RT::Test::Assets->last_asset->FirstCustomFieldValue('Purchased'), '2015', "Found purchased" );
 }
 
 diag "Bulk update";

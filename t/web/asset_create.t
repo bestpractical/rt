@@ -1,7 +1,16 @@
 use strict;
 use warnings;
 
-use RT::Test::Assets tests => undef;
+use RT::Test::Assets tests => undef, config => q{
+    Set(%CustomFieldGroupings,
+        "RT::Asset" => {
+            Basics => [qw(Serial)],
+            People => [qw(Department)],
+            Dates  => [qw(Purchased)],
+            Links  => [qw(Contract)],
+        },
+    );
+};
 use RT::Lifecycle;
 
 # populate lifecycles
@@ -79,6 +88,47 @@ diag 'Asset Links widget renders one unified body';
     $m->content_like( qr/links-edit-container/, 'asset editable container rendered' );
     $m->content_unlike( qr/links-display-target/, 'no separate asset display-only list' );
     $m->content_like( qr/class="[^"]*\blinks-widget\b/, 'asset titlebox carries links-widget class' );
+}
+
+diag 'Create with CFs in core groupings';
+{
+    my %grouped_cf;
+    for my $name (qw(Serial Department Purchased Contract)) {
+        my $cf = RT::Test::Assets::create_cf( Name => $name );
+        ok $cf->id,        "Created CF $name";
+        ok apply_cfs($cf), "Applied CF $name";
+        $grouped_cf{$name} = $cf;
+    }
+
+    my %grouping = ( Serial => 'Basics', Department => 'People', Purchased => 'Dates', Contract => 'Links' );
+    my %input    = map { $_ => "Object-RT::Asset--CustomField:$grouping{$_}-" . $grouped_cf{$_}->id . '-Value' }
+        keys %grouping;
+
+    $m->get_ok( '/Asset/Create.html?Catalog=' . $catalog_1->id, 'go to asset create page' );
+    for my $name ( sort keys %input ) {
+        my $class = 'asset-' . lc $grouping{$name};
+        ok $m->dom->at(qq{.$class [name="$input{$name}"]}), "$name input present in $grouping{$name}";
+    }
+
+    $m->submit_form_ok(
+        {   form_name => 'CreateAsset',
+            fields    => {
+                Name               => 'grouped asset',
+                $input{Serial}     => 'SN-123',
+                $input{Department} => 'Facilities',
+                $input{Purchased}  => '2015',
+                $input{Contract}   => 'C-42',
+            },
+        },
+        'submit create form'
+    );
+    $m->text_like( qr/Asset .* created/, 'found created message' );
+
+    my $asset = RT::Test::Assets->last_asset;
+    is $asset->FirstCustomFieldValue('Serial'),     'SN-123',     'serial set on create';
+    is $asset->FirstCustomFieldValue('Department'), 'Facilities', 'department set on create';
+    is $asset->FirstCustomFieldValue('Purchased'),  '2015',       'purchased set on create';
+    is $asset->FirstCustomFieldValue('Contract'),   'C-42',       'contract set on create';
 }
 
 done_testing();
