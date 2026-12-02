@@ -394,7 +394,7 @@ sub SetSubjectOverride {
     } else {
         my ($ok, $msg) = $self->DeleteAttribute('SubjectOverride');
         return ($ok, $ok ? $self->loc('Removed Subject Override') :
-                           $self->loc('Unable to add Subject Override: [_1] [_2]', $cf->Name, $msg));
+                           $self->loc('Unable to remove Subject Override: [_1]', $msg));
     }
 }
 
