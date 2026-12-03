@@ -260,4 +260,86 @@ diag "Test Rows override preserved through pagination with SavedSearch";
     $m->content_lacks( 'Test ticket one for shortcode search', 'Page 2 does not show first ticket (Rows override preserved via sc)' );
 }
 
+diag "Test selected user is preserved when a dashboard search is reloaded, paged and sorted";
+{
+    # "+" must be escaped to survive a round trip through a query string
+    my $selected = RT::Test->load_or_create_user( Name => 'selected+user@example.com', Privileged => 1 );
+    ok( $selected->Id, 'Created selected user' );
+
+    RT::Test->create_tickets(
+        { Queue   => 'General' },
+        { Subject => 'Root requested ticket',       Requestor => 'root' },
+        { Subject => 'Selected requested ticket 1', Requestor => $selected->Id },
+        { Subject => 'Selected requested ticket 2', Requestor => $selected->Id },
+    );
+
+    my $root = RT::CurrentUser->new( RT->SystemUser );
+    $root->Load('root');
+
+    my $search = RT::SavedSearch->new($root);
+    my ( $ret, $msg ) = $search->Create(
+        PrincipalId => $root->Id,
+        Type        => 'Ticket',
+        Name        => 'Selected user tickets',
+        Content     => {
+            Format      => $format,
+            Query       => q{Requestor.id = '__SelectedUser__'},
+            OrderBy     => 'id',
+            Order       => 'ASC',
+            RowsPerPage => 1,
+        },
+    );
+    ok( $ret, "Created saved search: $msg" );
+
+    my $dashboard = RT::Dashboard->new($root);
+    ( $ret, $msg ) = $dashboard->Create(
+        PrincipalId => $root->Id,
+        Name        => 'Selected user dashboard',
+        Content     => {
+            Elements => [
+                {
+                    Layout   => 'col-12',
+                    Elements => [ [ { portlet_type => 'search', id => $search->Id } ] ],
+                },
+            ],
+        },
+    );
+    ok( $ret, "Created dashboard: $msg" );
+
+    my $check_page = sub {
+        my ( $url, $page, $desc ) = @_;
+        my $other = $page == 1 ? 2 : 1;
+        $m->get_ok( $url, $desc );
+        $m->text_contains( "Selected requested ticket $page", "$desc shows page $page for the selected user" );
+        $m->text_lacks( "Selected requested ticket $other", "$desc shows only page $page" );
+        $m->text_lacks( 'Root requested ticket', "$desc does not fall back to the current user" );
+    };
+
+    my $reload_url = sub {
+        return JSON::from_json( $m->response->header('HX-Trigger') )->{reloadUrlChanged}{url};
+    };
+
+    my $selected_name = $m->uri->clone;
+    $selected_name->query_form( SavedSearchSelectedUserName => $selected->Name );
+    $m->get_ok( '/Dashboards/' . $dashboard->Id . '/Dashboard?' . $selected_name->query );
+
+    my $load = $m->dom->at('div.titlebox-content div[hx-get*="/Views/Component/SavedSearch"]');
+    ok( $load, 'Found search portlet' );
+
+    $check_page->( $load->attr('hx-get'), 1, 'Initial load' );
+    my $first_reload = $reload_url->();
+    my $page2        = $m->dom->at('ul.pagination a[hx-get*="Page=2"]');
+    ok( $page2, 'Found link to page 2' );
+    my $sort = $m->dom->at('table.collection-as-table th a[hx-get*="OrderBy=id"]');
+    ok( $sort, 'Found id sort link' );
+
+    $check_page->( $first_reload, 1, 'Reload' );
+
+    $check_page->( $page2->attr('hx-get'), 2, 'Page 2' );
+    $check_page->( $reload_url->(),        2, 'Reload of page 2' );
+
+    $check_page->( $sort->attr('hx-get'), 2, 'Descending sort' );
+    $check_page->( $reload_url->(),       2, 'Reload of descending sort' );
+}
+
 done_testing;

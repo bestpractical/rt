@@ -299,6 +299,11 @@ if ( $SearchArg ) {
     }
 }
 
+# Dashboards pass the selected user in Override, but htmx requests pass it as
+# a regular argument. The reload, paging and sort links are built from Override.
+$Override{SavedSearchSelectedUserName} //= $ARGS{SavedSearchSelectedUserName}
+    if defined $ARGS{SavedSearchSelectedUserName};
+
 # ProcessedSearchArg is a search with overridings, but for link we use
 # orginal search's poperties
 my $ProcessedSearchArg = $SearchArg;
@@ -450,7 +455,8 @@ if ( $ShowCount && !$HTMXLoad ) {
 # htmx_query_args contains params NOT encoded in the shortener
 # Rows, Order, OrderBy are in $current_sc (created via ShortenSearchQuery above)
 if ( defined $Override{'SavedSearchSelectedUserName'} ) {
-    $htmx_query_args .= "&SavedSearchSelectedUserName=" . $Override{'SavedSearchSelectedUserName'};
+    $htmx_query_args .= "&SavedSearchSelectedUserName="
+        . $m->interp->apply_escapes( $Override{'SavedSearchSelectedUserName'}, 'u' );
 }
 
 # Page is separate from shortener (represents view state, not search definition)
