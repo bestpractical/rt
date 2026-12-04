@@ -13,6 +13,18 @@
     text-shadow: 0 0 3px #ddd;
 }
 
+.chart-canvas {
+    position: relative;
+    max-width: 100%;
+    overflow: hidden;
+}
+
+/* Dashboard emails replace the canvas with a PNG, which is larger than the
+   wrapper when Chrome renders at a device scale factor above 1 */
+.chart-canvas img {
+    width: 100%;
+}
+
 .chart-table-wrapper {
     margin-top: .4em;
 }

@@ -60,7 +60,9 @@ $Report => undef
 </%args>
 
 % my $id = join '-', 'search-chart', $SavedSearchId || ();
-<canvas id="<% $id %>" width="<% $Width %>" height="<% $Height %>"></canvas>
+<div class="chart-canvas" style="width: <% $Width %>px; aspect-ratio: <% $Width %> / <% $Height %>">
+  <canvas id="<% $id %>"></canvas>
+</div>
 <script type="text/javascript">
 // wrap code to not pollute default namespaces to support multiple charts on one page
 (function() {
@@ -95,6 +97,7 @@ var searchChart = new Chart(ctx, {
       ]
     },
     options: {
+        maintainAspectRatio: false,
         plugins: {
             colorschemes: {
 %# Unset scheme as backgroundColor is explicitly specified.
