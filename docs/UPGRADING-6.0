@@ -731,3 +731,41 @@ L<RT::Action::CreateTickets>.
 =back
 
 =cut
+
+=head1 UPGRADING FROM 6.0.4
+
+=over
+
+=item Authentication tokens are stored as SHA-256
+
+Authentication tokens were stored as bcrypt hashes, like passwords, at a
+cost of C<$BcryptCost>. Every REST 2.0 request authenticated with a token
+paid for at least one bcrypt check, and a user with several tokens could pay
+for one per token, which made each request take a substantial fraction of a
+second or more.
+
+A token is 128 random bits, so a slow, salted hash protects it no better
+than a fast one. New tokens are now stored as an unsalted SHA-256 digest.
+Existing tokens keep working: each one is checked with bcrypt the next time
+it is used and then rewritten as SHA-256. Nobody needs to create new tokens.
+User passwords are unchanged and still use bcrypt.
+
+If you downgrade RT after upgrading, tokens that have been used since the
+upgrade no longer work, and older versions of RT log
+C<Unknown hash method sha256> when one is tried. Their owners need to create
+new tokens.
+
+=item New format for authentication tokens
+
+Newly created authentication tokens look like
+C<2-E<lt>user idE<gt>-E<lt>token idE<gt>-E<lt>secretE<gt>> instead of
+C<1-E<lt>user idE<gt>-E<lt>secretE<gt>>. Because the new format names the
+token, RT checks only that one token instead of trying each of the user's
+tokens in turn. Tokens in the old format keep working.
+
+Older versions of RT don't accept the new format, so tokens created after
+upgrading stop working if you downgrade.
+
+=back
+
+=cut
