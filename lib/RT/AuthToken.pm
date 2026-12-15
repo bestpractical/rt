@@ -221,8 +221,8 @@ sub ParseAuthString {
     my $class = shift;
     my $input = shift;
 
-    my ($version) = $input =~ s/^([0-9]+)-//
-        or return;
+    $input =~ s/^([0-9]+)-// or return;
+    my $version = $1;
 
     if ($version == 1) {
         my ($user_id, $token) = $input =~ /^([0-9]+)-([0-9a-f]{32})$/i

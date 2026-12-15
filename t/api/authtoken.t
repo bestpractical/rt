@@ -40,6 +40,15 @@ sub create_token {
     return ( $token, $authstring, $secret );
 }
 
+diag 'Auth string versions';
+{
+    my $secret = 'a' x 32;
+    is_deeply( [ RT::AuthToken->ParseAuthString("1-14-$secret") ], [ 14, $secret ], 'Parses a v1 string' );
+    for my $bad ( "2-14-$secret", "7-14-$secret", "14-$secret" ) {
+        is_deeply( [ RT::AuthToken->ParseAuthString($bad) ], [], "Rejects $bad" );
+    }
+}
+
 sub stored_token {
     my $id    = shift;
     my $token = RT::AuthToken->new( RT->SystemUser );
