@@ -228,6 +228,22 @@ diag "Test searching privileged/unprivileged users";
     is( $content->{'items'}[0]->{'id'}, 'quuz', "Found quuz user" );
 }
 
+# Auth token authentication
+{
+    my $token = RT::AuthToken->new( RT->SystemUser );
+    my ( $id, $msg, $authstring ) = $token->Create( Owner => $test_user->Id, Description => 'REST2 test token' );
+    ok( $id, "Created auth token: $msg" );
+
+    my $wrong = join '-', 1, $test_user->Id, '0' x 32;
+    for my $case ( [ 'Valid token', $authstring, 200 ], [ 'Wrong secret', $wrong, 401 ] ) {
+        my ( $name, $string, $code ) = @$case;
+        my $res = $mech->get( "$rest_base_path/rt", 'Authorization' => "token $string" );
+        is( $res->code, $code, "$name in Authorization header: $code" );
+        $res = $mech->get("$rest_base_path/rt?token=$string");
+        is( $res->code, $code, "$name in token parameter: $code" );
+    }
+}
+
 $test_user->PrincipalObj->RevokeRight( Right => $_ ) for qw/SeeCustomField ShowUserHistory AdminUsers/;
 
 done_testing;

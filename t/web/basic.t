@@ -199,4 +199,22 @@ diag "test ticket description";
     $agent->text_contains( 'Description changed', 'Changed description' );
 }
 
+diag "Log in with an auth token";
+{
+    my $root  = RT::Test->load_or_create_user( Name => 'root' );
+    my $token = RT::AuthToken->new( RT->SystemUser );
+    my ( $id, $msg, $authstring ) = $token->Create( Owner => $root->Id, Description => 'web test token' );
+    ok( $id, "Created auth token: $msg" );
+
+    my $m = RT::Test::Web->new;
+    $m->get( "$baseurl/", 'Authorization' => "token $authstring" );
+    is( $m->status, 200, 'Requested / with an auth token' );
+    ok( $m->dom->at( '#preferences .user[data-user-id="' . $root->Id . '"]' ), 'Logged in as root' );
+
+    $m = RT::Test::Web->new;
+    $m->get( "$baseurl/", 'Authorization' => 'token ' . join( '-', 1, $root->Id, '0' x 32 ) );
+    $m->title_like( qr/Login/, 'Wrong secret is sent to the login page' );
+    ok( !$m->dom->at('#preferences .user'), 'Wrong secret does not log in' );
+}
+
 done_testing;
