@@ -55,6 +55,7 @@ use base 'RT::Record';
 
 require RT::User;
 require RT::Util;
+require RT::AuthTokens;
 
 use Digest::SHA ();
 use Encode      ();
@@ -304,6 +305,47 @@ sub IsToken {
         $self->_Set( Field => 'Token', Value => $rehashed );
     }
     return 1;
+}
+
+=head2 TokenForSecret Owner => USERID, Secret => SECRET
+
+Class method that returns the unexpired L<RT::AuthToken> of Owner whose
+secret is SECRET, loaded as the system user, or nothing if there is none.
+
+=cut
+
+sub TokenForSecret {
+    my $class = shift;
+    my %args  = (
+        Owner  => undef,
+        Secret => undef,
+        @_,
+    );
+
+    # SHA-256 digests are unsalted, so a token can be found by its digest.
+    # Tokens still stored as bcrypt cost a bcrypt check each, so they are
+    # tried only if no digest matches.
+    my ($token) = $class->_OwnerTokens( $args{Owner}, OPERATOR => '=', VALUE => $class->_CryptToken( $args{Secret} ) );
+    if ($token) {
+        return $token if $token->IsToken( $args{Secret} );
+        return;
+    }
+
+    for my $token ( $class->_OwnerTokens( $args{Owner}, OPERATOR => 'STARTSWITH', VALUE => '!bcrypt!' ) ) {
+        return $token if $token->IsToken( $args{Secret} );
+    }
+    return;
+}
+
+sub _OwnerTokens {
+    my $class = shift;
+    my $owner = shift;
+
+    my $tokens = RT::AuthTokens->new( RT->SystemUser );
+    $tokens->LimitOwner( VALUE => $owner );
+    $tokens->Limit( FIELD => 'Token', @_ );
+    $tokens->OrderBy( FIELD => 'id', ORDER => 'ASC' );
+    return @{ $tokens->ItemsArrayRef };
 }
 
 =head2 LastUsedObj

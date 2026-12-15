@@ -52,7 +52,6 @@ use strict;
 use warnings;
 
 use RT::AuthToken;
-use RT::AuthTokens;
 
 sub UserForAuthString {
     my $self = shift;
@@ -72,16 +71,13 @@ sub UserForAuthString {
         return unless $check_user->Id && $user_obj->Id == $check_user->Id;
     }
 
-    my $tokens = RT::AuthTokens->new(RT->SystemUser);
-    $tokens->LimitOwner(VALUE => $user_id);
-    while (my $token = $tokens->Next) {
-        if ($token->IsToken($cleartext_token)) {
-            $token->UpdateLastUsed;
-            return ($user_obj, $token);
-        }
-    }
+    my $token = RT::AuthToken->TokenForSecret(
+        Owner  => $user_id,
+        Secret => $cleartext_token,
+    ) or return;
 
-    return;
+    $token->UpdateLastUsed;
+    return ($user_obj, $token);
 }
 
 =head1 NAME
