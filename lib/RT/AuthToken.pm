@@ -60,6 +60,8 @@ require RT::AuthTokens;
 use Digest::SHA ();
 use Encode      ();
 
+our $LAST_USED_GRANULARITY = 60;
+
 =head1 NAME
 
 RT::AuthToken - Represents an authentication token for a user
@@ -195,12 +197,23 @@ sub Delete {
 
 =head2 UpdateLastUsed
 
-Sets the "last used" time, without touching "last updated"
+Sets the "last used" time, without touching "last updated". To avoid a
+database write on every request, the time is only written when it is unset
+or at least C<$RT::AuthToken::LAST_USED_GRANULARITY> seconds (default 60)
+away from now.
 
 =cut
 
 sub UpdateLastUsed {
     my $self = shift;
+
+    my $last_used = RT::Date->new( $self->CurrentUser );
+    $last_used->Set( Format => 'sql', Value => $self->__Value('LastUsed') );
+
+    # abs() so that a LastUsed in the future, e.g. after the clock was set
+    # back, is corrected instead of suppressing writes until now catches up
+    my $age = $last_used->Diff;
+    return 1 if defined $age && abs($age) < $LAST_USED_GRANULARITY;
 
     my $now = RT::Date->new( $self->CurrentUser );
     $now->SetToNow;

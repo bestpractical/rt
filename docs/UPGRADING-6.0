@@ -749,6 +749,13 @@ unchanged.
 If you downgrade RT after upgrading, tokens created since the upgrade no
 longer work and need to be recreated.
 
+=item Authentication token LastUsed is updated at most once a minute
+
+RT used to update a token's C<LastUsed> time on every request that
+authenticated with it. To avoid that database write, it's now updated only
+if the stored value is at least a minute old, so it can be up to a minute
+behind the token's latest use.
+
 =back
 
 =cut
