@@ -60,6 +60,10 @@ require RT::AuthTokens;
 use Digest::SHA ();
 use Encode ();
 
+# UpdateLastUsed writes LastUsed at most this often, in seconds, so that a
+# client sending many requests doesn't cause a database write for each one.
+our $LAST_USED_GRANULARITY = 60;
+
 =head1 NAME
 
 RT::AuthToken - Represents an authentication token for a user
@@ -195,16 +199,28 @@ sub Delete {
 
 =head2 UpdateLastUsed
 
-Sets the "last used" time, without touching "last updated"
+Sets the "last used" time, without touching "last updated".
+
+To avoid a database write on every request, the time is only written when
+it is unset or at least C<$RT::AuthToken::LAST_USED_GRANULARITY> seconds
+(default 60) away from now. When the write is skipped this returns true.
 
 =cut
 
 sub UpdateLastUsed {
     my $self = shift;
 
+    # Read with __Value, like the __Set below, to skip the ACL check on
+    # this per-request path. Diff is undef when LastUsed is unset. abs() so
+    # that a LastUsed in the future (e.g. after the clock was set back) is
+    # corrected rather than left alone until now catches up.
+    my $last_used = RT::Date->new( $self->CurrentUser );
+    $last_used->Set( Format => 'sql', Value => $self->__Value('LastUsed') );
+    my $age = $last_used->Diff;
+    return 1 if defined $age && abs($age) < $LAST_USED_GRANULARITY;
+
     my $now = RT::Date->new( $self->CurrentUser );
     $now->SetToNow;
-
     return $self->__Set(
         Field => 'LastUsed',
         Value => $now->ISO,

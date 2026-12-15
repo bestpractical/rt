@@ -35,6 +35,18 @@ my $token_searches = 0;
     *RT::AuthTokens::_DoSearch = sub { $token_searches++; return $orig->(@_) };
 }
 
+# Count writes of LastUsed, to prove repeated uses don't write it each time.
+my $last_used_writes = 0;
+{
+    no warnings qw(redefine prototype);
+    my $orig = RT::AuthToken->can('__Set');
+    *RT::AuthToken::__Set = sub {
+        my ( $self, %args ) = @_;
+        $last_used_writes++ if $args{Field} eq 'LastUsed';
+        return $orig->(@_);
+    };
+}
+
 sub create_token {
     my %args = @_;
     my $token = RT::AuthToken->new( RT->SystemUser );
@@ -78,10 +90,10 @@ diag 'Auth string formats';
 }
 
 sub stored_token {
-    my $id    = shift;
+    my ( $id, $field ) = @_;
     my $token = RT::AuthToken->new( RT->SystemUser );
     $token->Load($id);
-    return $token->__Value('Token');
+    return $token->__Value( $field // 'Token' );
 }
 
 sub auth_ok {
@@ -217,6 +229,47 @@ diag 'Malformed stored digests are rejected without dying';
     my @result = eval { RT::Authen::Token->UserForAuthString($authstring) };
     is( $@, '', 'No exception on a truncated digest' );
     is( scalar @result, 0, 'Truncated digest is rejected' );
+    $token->Delete;
+}
+
+diag 'LastUsed is written at most once per $LAST_USED_GRANULARITY';
+{
+    my $last_used = sub { stored_token( shift, 'LastUsed' ) };
+
+    # Store LastUsed as now plus $offset seconds; returns the stored value.
+    my $set_last_used = sub {
+        my ( $token, $offset ) = @_;
+        my $date = RT::Date->new( RT->SystemUser );
+        $date->Set( Format => 'unix', Value => time + $offset );
+        $token->__Set( Field => 'LastUsed', Value => $date->ISO );
+        return $date->ISO;
+    };
+
+    my ( $token, $authstring ) = create_token();
+    ok( !$last_used->( $token->Id ), 'New token has no LastUsed' );
+
+    $last_used_writes = 0;
+    auth_ok( $authstring, 'First use authenticates' );
+    is( $last_used_writes, 1, 'First use writes LastUsed' );
+    my $first = $last_used->( $token->Id );
+    ok( $first, "LastUsed is set: $first" );
+
+    $last_used_writes = 0;
+    auth_ok( $authstring, 'Second use authenticates' ) for 1 .. 3;
+    is( $last_used_writes, 0, 'Uses within the granularity do not write LastUsed' );
+    is( $last_used->( $token->Id ), $first, 'LastUsed is unchanged' );
+
+    my $past = $set_last_used->( $token, -( $RT::AuthToken::LAST_USED_GRANULARITY + 60 ) );
+    $last_used_writes = 0;
+    auth_ok( $authstring, 'Use after the granularity authenticates' );
+    is( $last_used_writes, 1, 'Use after the granularity writes LastUsed' );
+    cmp_ok( $last_used->( $token->Id ), 'gt', $past, 'LastUsed moved forward' );
+
+    $set_last_used->( $token, 24 * 60 * 60 );
+    $last_used_writes = 0;
+    auth_ok( $authstring, 'Use with LastUsed in the future authenticates' );
+    is( $last_used_writes, 1, 'A LastUsed in the future is corrected' );
+
     $token->Delete;
 }
 
