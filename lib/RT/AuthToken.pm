@@ -55,6 +55,7 @@ use base 'RT::Record';
 
 require RT::User;
 require RT::Util;
+require RT::AuthTokens;
 
 use Digest::SHA ();
 use Encode ();
@@ -134,7 +135,7 @@ sub Create {
         return (0, $self->loc("Authentication token create failed: [_1]", $msg));
     }
 
-    my $authstring = $self->_BuildAuthString($self->Owner, $token);
+    my $authstring = $self->_BuildAuthString($self->Owner, $token, $id);
 
     return ($id, $self->loc('Authentication token created'), $authstring);
 }
@@ -212,8 +213,25 @@ sub UpdateLastUsed {
 
 =head2 ParseAuthString AUTHSTRING
 
-Class method that takes as input an authstring and provides a tuple
-of (user id, token) on success, or the empty list on failure.
+Class method that takes as input an authstring and provides a list of
+(user id, token, token id) on success, or the empty list on failure.
+
+Two formats are accepted:
+
+=over 4
+
+=item C<2-E<lt>user idE<gt>-E<lt>token idE<gt>-E<lt>tokenE<gt>>
+
+The current format. The token id names the C<AuthTokens> row,
+so only that row has to be checked.
+
+=item C<1-E<lt>user idE<gt>-E<lt>tokenE<gt>>
+
+Created by older versions of RT. It does not name a row, so the token id
+in the returned list is C<undef>, and every token the user owns may have
+to be checked.
+
+=back
 
 =cut
 
@@ -221,13 +239,20 @@ sub ParseAuthString {
     my $class = shift;
     my $input = shift;
 
+    return unless defined $input;
+
     $input =~ s/^([0-9]+)-// or return;
     my $version = $1;
 
     if ($version == 1) {
         my ($user_id, $token) = $input =~ /^([0-9]+)-([0-9a-f]{32})$/i
             or return;
-        return ($user_id, $token);
+        return ($user_id, $token, undef);
+    }
+    elsif ($version == 2) {
+        my ($user_id, $token_id, $token) = $input =~ /^([0-9]+)-([0-9]+)-([0-9a-f]{32})$/i
+            or return;
+        return ($user_id, $token, $token_id);
     }
 
     return;
@@ -293,6 +318,62 @@ sub IsToken {
     # so later checks skip bcrypt entirely.
     $self->_Set( Field => 'Token', Value => $self->_CryptToken($value) );
     return 1;
+}
+
+=head2 TokenForSecret Owner => USERID, Id => TOKENID, Secret => SECRET
+
+Class method that returns the L<RT::AuthToken>, loaded as the system user,
+whose secret is SECRET and which belongs to Owner and has not expired, or
+nothing if there is none. Id is the token id from a version 2 auth string;
+leave it undefined for a version 1 auth string, which doesn't name a row.
+
+=cut
+
+sub TokenForSecret {
+    my $class = shift;
+    my %args  = (
+        Owner  => undef,
+        Id     => undef,
+        Secret => undef,
+        @_,
+    );
+
+    if ( defined $args{Id} ) {
+        my $token = RT::AuthToken->new( RT->SystemUser );
+        $token->Load( $args{Id} );
+        if ( $token->Id && $token->Owner == $args{Owner} ) {
+            return $token->IsToken( $args{Secret} ) ? $token : ();
+        }
+
+        # Hash and compare anyway, so that a missing token id or one owned
+        # by someone else costs the same as a wrong secret.
+        RT::Util::constant_time_eq( $class->_CryptToken_sha256_hex( $args{Secret} ), '0' x 64 );
+        return;
+    }
+
+    # Tokens stored as SHA-256 are unsalted, so find a migrated token by its
+    # digest. Only if none matches, try the tokens still stored as bcrypt,
+    # each of which costs a bcrypt check.
+    for my $limit (
+        [ OPERATOR => '=',          VALUE => $class->_CryptToken( $args{Secret} ) ],
+        [ OPERATOR => 'STARTSWITH', VALUE => '!bcrypt!' ],
+        )
+    {
+        for my $token ( $class->_OwnerTokens( $args{Owner}, @$limit ) ) {
+            return $token if $token->IsToken( $args{Secret} );
+        }
+    }
+    return;
+}
+
+sub _OwnerTokens {
+    my $class = shift;
+    my $owner = shift;
+
+    my $tokens = RT::AuthTokens->new( RT->SystemUser );
+    $tokens->LimitOwner( VALUE => $owner );
+    $tokens->Limit( FIELD => 'Token', @_ );
+    return @{ $tokens->ItemsArrayRef };
 }
 
 =head2 LastUsedObj
@@ -371,20 +452,21 @@ sub _GenerateToken {
     return RT::Util::random_hex(32);
 }
 
-=head2 _BuildAuthString
+=head2 _BuildAuthString USERID, TOKEN, TOKENID
 
-Takes a user id and token and provides an authstring for use in place of
-a (username, password) combo.
+Takes a user id, token and token id and provides a version 2 authstring
+for use in place of a (username, password) combo. See L</ParseAuthString>
+for the format.
 
 =cut
 
 sub _BuildAuthString {
-    my $self    = shift;
-    my $version = 1;
-    my $userid  = shift;
-    my $token   = shift;
+    my $self     = shift;
+    my $userid   = shift;
+    my $token    = shift;
+    my $token_id = shift;
 
-    return $version . '-' . $userid . '-' . $token;
+    return join '-', 2, $userid, $token_id, $token;
 }
 
 # Only used to verify legacy bcrypt rows; see IsToken.

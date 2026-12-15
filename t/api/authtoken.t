@@ -26,6 +26,15 @@ my $bcrypt_calls = 0;
     *RT::AuthToken::_CryptToken_bcrypt = sub { $bcrypt_calls++; return $orig->(@_) };
 }
 
+# Count token collection searches, to prove version 2 auth strings load one
+# row by id instead of searching the user's tokens.
+my $token_searches = 0;
+{
+    no warnings 'redefine';
+    my $orig = RT::AuthTokens->can('_DoSearch');
+    *RT::AuthTokens::_DoSearch = sub { $token_searches++; return $orig->(@_) };
+}
+
 sub create_token {
     my %args = @_;
     my $token = RT::AuthToken->new( RT->SystemUser );
@@ -40,12 +49,31 @@ sub create_token {
     return ( $token, $authstring, $secret );
 }
 
-diag 'Auth string versions';
+sub v1_string { return join '-', 1, @_ }    # user id, secret
+sub v2_string { return join '-', 2, @_ }    # user id, token id, secret
+
+sub other_secret {
+    my $secret = shift;
+    return ( $secret eq 'f' x 32 ? '0' : 'f' ) x 32;
+}
+
+sub bcrypt_token {
+    my ( $token, $secret ) = @_;
+    my $bcrypt = $token->_CryptToken_bcrypt($secret);
+    my ( $ok, $msg ) = $token->__Set( Field => 'Token', Value => $bcrypt );
+    ok( $ok, 'Stored the token as bcrypt, as older RT did' );
+    return $bcrypt;
+}
+
+diag 'Auth string formats';
 {
     my $secret = 'a' x 32;
-    is_deeply( [ RT::AuthToken->ParseAuthString("1-14-$secret") ], [ 14, $secret ], 'Parses a v1 string' );
-    for my $bad ( "2-14-$secret", "7-14-$secret", "14-$secret" ) {
-        is_deeply( [ RT::AuthToken->ParseAuthString($bad) ], [], "Rejects $bad" );
+    is_deeply( [ RT::AuthToken->ParseAuthString("2-14-7-$secret") ], [ 14, $secret, 7 ], 'Parses a v2 string' );
+    is_deeply( [ RT::AuthToken->ParseAuthString("1-14-$secret") ], [ 14, $secret, undef ], 'Parses a v1 string' );
+    for my $bad ( "3-14-$secret", "7-14-$secret", "2-14-$secret", "1-14-7-$secret", "2-14-x-$secret",
+        "2-14-7-" . ( 'a' x 31 ), "14-$secret", '', undef )
+    {
+        is_deeply( [ RT::AuthToken->ParseAuthString($bad) ], [], 'Rejects ' . ( $bad // 'undef' ) );
     }
 }
 
@@ -73,17 +101,30 @@ diag 'New tokens are stored as SHA-256';
     $bcrypt_calls = 0;
     my ( $token, $authstring, $secret ) = create_token();
     like( stored_token( $token->Id ), qr/^!sha256![0-9a-f]{64}$/, 'Stored token is a SHA-256 digest' );
+    is( $authstring, join( '-', 2, $user->Id, $token->Id, $secret ), 'Create returns a v2 auth string' );
 
+    $token_searches = 0;
     auth_ok( $authstring, 'New token authenticates' );
     auth_ok( $authstring, 'New token authenticates with the matching user', $user->Name );
-    is( $bcrypt_calls, 0, 'No bcrypt during create or authentication' );
+    is( $bcrypt_calls,   0, 'No bcrypt during create or authentication' );
+    is( $token_searches, 0, 'v2 auth string loads the token by id without searching' );
 
-    my $wrong = RT::AuthToken->_BuildAuthString( $user->Id, 'f' x 32 );
-    $wrong = RT::AuthToken->_BuildAuthString( $user->Id, '0' x 32 ) if $wrong eq $authstring;
-    auth_fails( $wrong, 'Wrong secret is rejected' );
+    auth_ok( v1_string( $user->Id, $secret ), 'Same token authenticates with a v1 auth string' );
 
-    auth_fails( RT::AuthToken->_BuildAuthString( $other->Id, $secret ),
+    auth_fails( v2_string( $user->Id, $token->Id, other_secret($secret) ), 'Wrong secret is rejected' );
+    auth_fails( v1_string( $user->Id, other_secret($secret) ), 'Wrong secret is rejected (v1)' );
+
+    auth_fails( v2_string( $other->Id, $token->Id, $secret ),
         "Secret is rejected when presented as another user's" );
+    auth_fails( v1_string( $other->Id, $secret ),
+        "Secret is rejected when presented as another user's (v1)" );
+
+    my $missing = RT::AuthToken->new( RT->SystemUser );
+    my $missing_id = $token->Id + 1000;
+    $missing->Load($missing_id);
+    ok( !$missing->Id, "Token #$missing_id doesn't exist" );
+    auth_fails( v2_string( $user->Id, $missing_id, $secret ), 'Nonexistent token id is rejected' );
+    auth_fails( v2_string( $user->Id, 0, $secret ), 'Token id 0 is rejected' );
 
     auth_fails( $authstring, 'Rejected when $user names a different user', $other->Name );
 
@@ -96,34 +137,77 @@ diag 'New tokens are stored as SHA-256';
 
     $token->__Set( Field => 'Expires', Value => '2000-01-01 00:00:00' );
     auth_fails( $authstring, 'Expired token is rejected' );
+    auth_fails( v1_string( $user->Id, $secret ), 'Expired token is rejected (v1)' );
     is( $bcrypt_calls, 0, 'Still no bcrypt' );
 
     $token->Delete;
+}
+
+diag "A v2 auth string can't use another user's token id";
+{
+    my ( $theirs, $their_authstring, $their_secret ) = create_token( Owner => $other->Id, Description => 'theirs' );
+
+    my ( $mine, $authstring, $secret ) = create_token();
+
+    my ( $user_obj ) = RT::Authen::Token->UserForAuthString($their_authstring);
+    is( $user_obj && $user_obj->Id, $other->Id, "Other user's token authenticates as them" );
+
+    auth_fails( v2_string( $user->Id, $theirs->Id, $their_secret ),
+        "Their token id and secret are rejected under my user id" );
+    auth_fails( v2_string( $user->Id, $theirs->Id, $secret ),
+        "My secret is rejected with their token id" );
+
+    $theirs->Delete;
+    $mine->Delete;
 }
 
 diag 'Legacy bcrypt tokens still work and are migrated on first use';
 {
     my ( $token, $authstring, $secret ) = create_token();
 
-    my $bcrypt = $token->_CryptToken_bcrypt($secret);
+    my $bcrypt = bcrypt_token( $token, $secret );
     like( $bcrypt, qr/^!bcrypt!/, 'Generated a bcrypt hash' );
-    my ( $ok, $msg ) = $token->__Set( Field => 'Token', Value => $bcrypt );
-    ok( $ok, 'Stored the token as bcrypt, as older RT did' );
 
-    my $wrong = RT::AuthToken->_BuildAuthString( $user->Id, ( $secret eq 'f' x 32 ? '0' : 'f' ) x 32 );
-    auth_fails( $wrong, 'Wrong secret is rejected for a bcrypt token' );
+    # Older RT only ever handed out v1 auth strings for bcrypt tokens.
+    my $v1 = v1_string( $user->Id, $secret );
+
+    auth_fails( v1_string( $user->Id, other_secret($secret) ), 'Wrong secret is rejected for a bcrypt token' );
     is( stored_token( $token->Id ), $bcrypt, 'A failed check leaves the bcrypt hash alone' );
 
     $bcrypt_calls = 0;
-    auth_ok( $authstring, 'Legacy bcrypt token authenticates' );
+    auth_ok( $v1, 'Legacy bcrypt token authenticates with a v1 auth string' );
     is( $bcrypt_calls, 1, 'First use verified with bcrypt' );
     like( stored_token( $token->Id ), qr/^!sha256![0-9a-f]{64}$/, 'Token migrated to SHA-256' );
 
     $bcrypt_calls = 0;
-    auth_ok( $authstring, 'Migrated token still authenticates' );
+    auth_ok( $v1, 'Migrated token still authenticates' );
     is( $bcrypt_calls, 0, 'Second use did not call bcrypt' );
 
     $token->Delete;
+}
+
+diag 'v1 auth strings check SHA-256 tokens before bcrypt ones';
+{
+    # Create the bcrypt tokens first, so they have lower ids and would be
+    # checked first in database order.
+    my ( $old1, undef, $old1_secret ) = create_token();
+    my ( $old2, undef, $old2_secret ) = create_token();
+    my ( $new, undef, $new_secret )   = create_token();
+    bcrypt_token( $old1, $old1_secret );
+    bcrypt_token( $old2, $old2_secret );
+    ok( $old1->Id < $new->Id && $old2->Id < $new->Id, 'bcrypt tokens have lower ids' );
+
+    $bcrypt_calls = 0;
+    auth_ok( v1_string( $user->Id, $new_secret ), 'SHA-256 token authenticates with a v1 auth string' );
+    is( $bcrypt_calls, 0, 'No bcrypt calls despite two unmigrated sibling tokens' );
+
+    $bcrypt_calls = 0;
+    auth_ok( v1_string( $user->Id, $old2_secret ), 'Unmigrated sibling still authenticates' );
+    ok( $bcrypt_calls >= 1, 'Unmigrated sibling was verified with bcrypt' );
+    like( stored_token( $old2->Id ), qr/^!sha256!/, 'and has been migrated' );
+    like( stored_token( $old1->Id ), qr/^!bcrypt!/, 'Untouched sibling is still bcrypt' );
+
+    $_->Delete for $old1, $old2, $new;
 }
 
 diag 'Malformed stored digests are rejected without dying';

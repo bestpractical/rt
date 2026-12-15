@@ -133,10 +133,10 @@ sub login_from_authtoken {
     # needs RT::Authen::Token extension
     return unless RT::AuthToken->can('Create');
 
-    # Authorization: token 1-14-abcdef header
+    # Authorization: token 2-14-7-abcdef header (user 14, token 7)
     my ($authstring) = ($env->{HTTP_AUTHORIZATION}||'') =~ /^token (.*)$/i;
 
-    # or ?token=1-14-abcdef query parameter
+    # or ?token=2-14-7-abcdef query parameter
     $authstring ||= Plack::Request->new($env)->parameters->{token};
 
     if ($authstring) {

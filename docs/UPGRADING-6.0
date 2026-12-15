@@ -755,6 +755,17 @@ upgrade no longer work, and older versions of RT log
 C<Unknown hash method sha256> when one is tried. Their owners need to create
 new tokens.
 
+=item New format for authentication tokens
+
+Newly created authentication tokens look like
+C<2-E<lt>user idE<gt>-E<lt>token idE<gt>-E<lt>secretE<gt>> instead of
+C<1-E<lt>user idE<gt>-E<lt>secretE<gt>>. Because the new format names the
+token, RT checks only that one token instead of trying each of the user's
+tokens in turn. Tokens in the old format keep working.
+
+Older versions of RT don't accept the new format, so tokens created after
+upgrading stop working if you downgrade.
+
 =back
 
 =cut
