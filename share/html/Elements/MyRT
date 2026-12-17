@@ -57,7 +57,7 @@
     Dashboard     => $Dashboard,
     Depth         => 0,
     HasResults    => undef,
-    PassArguments => [ qw/Object Rows Preview Dashboard Depth HasResults/ ],
+    PassArguments => [ qw/Object Rows Preview Dashboard Depth HasResults PassArguments/ ],
 &>
 
 </div>
