@@ -1827,6 +1827,28 @@ sub temp_directory {
     return $tmp{'directory'};
 }
 
+=head2 xss_payload
+
+Returns a value for checking that user-controlled text is escaped where it
+is rendered. It closes an attribute and a script element, then adds an
+image whose onerror handler calls C<alert> with L</xss_marker>. Use
+L<RT::Test::Web/no_injected_markup_ok> to check a page for it.
+
+=head2 xss_marker
+
+Returns the marker string used in L</xss_payload>.
+
+=cut
+
+sub xss_marker {
+    return 'RT_XSS_CANARY';
+}
+
+sub xss_payload {
+    my $self = shift;
+    return q{X"></script><img src=x onerror=alert('} . $self->xss_marker . q{')>};
+}
+
 sub file_content {
     my $self = shift;
     my $path = shift;

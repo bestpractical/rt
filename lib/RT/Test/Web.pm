@@ -446,6 +446,86 @@ sub dom {
     return Mojo::DOM->new( $self->content );
 }
 
+=head2 no_injected_markup_ok NAME, CheckContent => 1
+
+Passes if no element on the current page carries an event handler attribute
+containing the marker of L<RT::Test/xss_payload>, and the payload's script
+call doesn't appear unescaped anywhere in the page.
+
+Pass C<< CheckContent => 0 >> for pages that legitimately output the payload
+inside a JavaScript string, where only the element check applies.
+
+It also passes when the payload isn't on the page at all, so check
+separately that the page rendered the value under test.
+
+=cut
+
+sub no_injected_markup_ok {
+    my $self = shift;
+    my $name = shift;
+    my %args = ( CheckContent => 1, @_ );
+    local $Test::Builder::Level = $Test::Builder::Level + 1;
+
+    my $marker = RT::Test->xss_marker;
+    my @problems;
+    for my $element ( $self->dom->find('*')->each ) {
+        my $attrs = $element->attr;
+        push @problems, 'injected element: <' . $element->tag . '>'
+            if grep { /^on/i && defined $attrs->{$_} && $attrs->{$_} =~ /\Q$marker\E/ } keys %$attrs;
+    }
+    push @problems, 'the payload is not escaped'
+        if $args{CheckContent} && $self->content =~ /\Qalert('$marker')\E/;
+
+    my $ok = Test::More::ok( !@problems, $name );
+    Test::More::diag($_) for @problems;
+    return $ok;
+}
+
+=head2 dom_text_is SELECTOR, EXPECTED, NAME
+
+Compares the whitespace-trimmed text of the first element matching the CSS
+SELECTOR with EXPECTED. SELECTOR may also be a L<Mojo::DOM> node already
+found on the page. Fails if nothing matches.
+
+=cut
+
+sub dom_text_is {
+    my $self = shift;
+    my ( $selector, $expected, $name ) = @_;
+    local $Test::Builder::Level = $Test::Builder::Level + 1;
+
+    my $node = $self->_dom_node($selector) or return Test::More::fail($name);
+    my $text = $node->all_text;
+    $text =~ s/^\s+|\s+$//g;
+    return Test::More::is( $text, $expected, $name );
+}
+
+=head2 dom_attr_is SELECTOR, ATTRIBUTE, EXPECTED, NAME
+
+Compares ATTRIBUTE of the first element matching the CSS SELECTOR with
+EXPECTED. SELECTOR may also be a L<Mojo::DOM> node already found on the
+page. Fails if nothing matches.
+
+=cut
+
+sub dom_attr_is {
+    my $self = shift;
+    my ( $selector, $attr, $expected, $name ) = @_;
+    local $Test::Builder::Level = $Test::Builder::Level + 1;
+
+    my $node = $self->_dom_node($selector) or return Test::More::fail($name);
+    return Test::More::is( $node->attr($attr), $expected, $name );
+}
+
+sub _dom_node {
+    my $self     = shift;
+    my $selector = shift;
+
+    my $node = ref $selector ? $selector : defined $selector ? $self->dom->at($selector) : undef;
+    Test::More::diag( defined $selector ? "no element matches '$selector'" : 'no element given' ) unless $node;
+    return $node;
+}
+
 # override content_* and text_* methods in Test::Mech to dump the content
 # on failure, to speed investigation
 for my $method_name (qw/
