@@ -2,6 +2,7 @@ use strict;
 use warnings;
 
 use RT::Test tests => undef;
+use URI::Escape;
 
 my $ticket = RT::Ticket->new(RT::CurrentUser->new('root'));
 my ($ok, $msg) = $ticket->Create(Queue => 1, Owner => 'nobody', Subject => 'bad music');
@@ -228,6 +229,196 @@ $m->content_lacks("Possible cross-site request forgery");
 is($m->response->redirects, 0, "no redirection");
 like($m->response->request->uri, qr{^http://[^/]+\Q/SelfService/Create.html\E\?CSRF_Token=\w+$});
 $m->title_is('Create a ticket in #1');
+
+my $queue = RT::Test->load_or_create_queue( Name => 'General' );
+ok( $queue->id, 'loaded General' );
+
+my $group = RT::Test->load_or_create_group('Victims');
+ok( $group->id, 'created group' );
+
+sub grant_and_find_ace {
+    my $right = shift;
+
+    my ( $ok, $msg ) = $group->PrincipalObj->GrantRight( Right => $right, Object => $queue );
+    ok( $ok, "granted $right: $msg" );
+
+    my $ace = RT::ACE->new( RT->SystemUser );
+    ( $ok, $msg ) = $ace->LoadByValues(
+        RightName     => $right,
+        Object        => $queue,
+        PrincipalType => 'Group',
+        PrincipalId   => $group->PrincipalObj->Id,
+    );
+    ok( $ace->id, "found the $right ACE: $msg" );
+    return $ace->id;
+}
+
+sub ace_exists {
+    my $id  = shift;
+    my $ace = RT::ACE->new( RT->SystemUser );
+    $ace->Load($id);
+    return $ace->id ? 1 : 0;
+}
+
+my $get_ace_id    = grant_and_find_ace('ShowTicket');
+my $onsite_ace_id = grant_and_find_ace('ReplyToTicket');
+
+$m = RT::Test::Web->new;
+ok( $m->login, 'logged in as root' );
+
+is( RT->Config->Get('RestrictReferrer'), 1, 'RestrictReferrer is on' );
+
+$m->add_header( Referer => 'http://evil.example.net/' );
+$m->get_ok("$baseurl/Helpers/RightsInspector/Revoke?id=$get_ace_id");
+$m->content_contains( 'Possible cross-site request forgery', 'off-site GET gets the CSRF interstitial' );
+ok( ace_exists($get_ace_id), 'off-site GET left the ACE alone' );
+
+$m->add_header( Referer => "$baseurl/Admin/Tools/RightsInspector.html" );
+$m->get_ok("$baseurl/Helpers/RightsInspector/Revoke?id=$onsite_ace_id");
+$m->content_contains( '"ok":1', 'on-site revoke succeeded' );
+ok( !ace_exists($onsite_ace_id), 'on-site revoke deleted the ACE' );
+
+$m = RT::Test::Web->new;
+ok( $m->login, 'root logged in' );
+
+my $attacker = RT::Test->load_or_create_user( Name => 'attacker', Password => 'password' );
+ok( $attacker->id, 'created attacker user' );
+my $pid   = $attacker->PrincipalId;
+my $tuple = "$pid-RT::System-1";
+
+my $am = RT::Test::Web->new;
+ok( $am->login( 'attacker', 'password' ), 'attacker logged in' );
+
+# ShortenSearchQuery copies arguments named in ExtraQueryParams into the shortener verbatim.
+my $stash = sub {
+    my (@args) = @_;
+    $am->get_ok( '/Search/Build.html?' . join '&', 'DoSearch=1', @args );
+    my ($code) = $am->uri =~ /[?&]sc=([^&;]+)/;
+    return $code;
+};
+
+my $acl_code = $stash->(
+    'Query=' . uri_escape('id > 0'),
+    'ExtraQueryParams=CheckACL',
+    'ExtraQueryParams=' . uri_escape("SetRights-$tuple"),
+    'CheckACL=' . uri_escape($tuple),
+    uri_escape("SetRights-$tuple") . '=SuperUser',
+);
+ok( $acl_code, 'attacker obtained a shortener code' );
+
+$m->add_header( Referer => 'http://evil.example.net/' );
+$m->get_ok("/Admin/Global/UserRights.html?sc=$acl_code");
+$m->title_is( 'Possible cross-site request forgery', 'CSRF interstitial shown for shortener-supplied effectful args' );
+
+my $acl = RT::ACL->new( RT->SystemUser );
+$acl->LimitToObject( RT->System );
+$acl->LimitToPrincipal( Id => $pid );
+my @rights;
+while ( my $ace = $acl->Next ) {
+    push @rights, $ace->RightName;
+}
+is_deeply( \@rights, [], 'no rights granted to the attacker' );
+
+my $bulk_ticket = RT::Test->create_ticket( Queue => 'General', Subject => 'bulk target' );
+my $bulk_code = $stash->(
+    'Query=' . uri_escape('id > 0'),
+    'ExtraQueryParams=UpdateTicket',
+    'ExtraQueryParams=Status',
+    'UpdateTicket=' . $bulk_ticket->id,
+    'Status=deleted',
+);
+ok( $bulk_code, 'got a shortener carrying bulk update args' );
+
+$m->add_header( Referer => 'http://evil.example.net/' );
+$m->get_ok("/Search/Bulk.html?sc=$bulk_code");
+$m->title_is( 'Possible cross-site request forgery', 'CSRF interstitial shown for shortener-supplied bulk update' );
+
+$bulk_ticket->Load( $bulk_ticket->id );
+isnt( $bulk_ticket->Status, 'deleted', 'ticket was not bulk updated' );
+
+my @destinations = (
+    '/Search/Results.html', '/Search/Build.html', '/Search/Chart.html', '/Search/Edit.html',
+    '/Search/Results.tsv',  '/Search/Bulk.html',  '/Asset/Search/Bulk.html',
+);
+
+my $links_ok = sub {
+    my ( $code, $label ) = @_;
+    for my $path (@destinations) {
+        $m->add_header( Referer => undef );
+        $m->get_ok("$path?sc=$code");
+        my $title = $m->title // '';
+        isnt( $title, 'Possible cross-site request forgery',
+            "$label: $path?sc= loads without interstitial (title: $title)" );
+    }
+};
+
+my $long_format = join ',', map {"'__id__/TITLE:column$_'"} 1 .. 40;
+$m->add_header( Referer => $baseurl );
+$m->get_ok( '/Search/Build.html?DoSearch=1&Query=' . uri_escape('id > 0') . '&Format=' . uri_escape($long_format) );
+my ($plain_code) = $m->uri =~ /[?&]sc=([^&;]+)/;
+ok( $plain_code, 'got shortener code for a long search' );
+$links_ok->( $plain_code, 'plain search' );
+
+$m->add_header( Referer => $baseurl );
+$m->get_ok( '/Search/Results.html?Query=' . uri_escape('id > 0') . '&RowsPerPage=1&Page=2' );
+my ($chart_link) = grep { $_->url =~ m{/Search/Chart\.html} } $m->links;
+ok( $chart_link, 'found the chart link on results page 2' );
+like( $chart_link->url, qr/[?&]Page=2\b/, 'chart link carries Page' );
+
+$m->add_header( Referer => undef );
+$m->get_ok( $chart_link->url );
+isnt( $m->title // '', 'Possible cross-site request forgery', 'chart link with Page loads without interstitial' );
+
+# A saved search permalink expands into a different set of arguments for each type.
+my $root = RT::CurrentUser->new;
+$root->Load('root');
+
+for my $type (qw/Ticket Chart Graph/) {
+    my $search = RT::SavedSearch->new($root);
+    my ( $ok, $msg ) = $search->Save(
+        Privacy      => 'RT::User-' . $root->id,
+        Name         => "shortener test $type search",
+        Type         => $type,
+        SearchParams => { Query => 'id > 0', Format => $long_format },
+    );
+    ok( $ok, "created $type saved search: $msg" );
+
+    my $saved = RT::Shortener->new( RT->SystemUser );
+    my ($sok) = $saved->LoadOrCreate( Content => 'SavedSearchId=' . $search->id, Permanent => 1 );
+    ok( $sok, "created $type saved-search shortener" );
+    $links_ok->( $saved->Code, "$type saved search" );
+}
+
+# Search arguments are whitelisted, but whitelisting is all-or-nothing per request, and
+# each of these pages also takes an action argument that is not.
+my $tamper_format = "'__id__/TITLE:tampered'";
+my @effectful     = (
+    '/Prefs/SearchOptions.html?SavePreferences=1&Format=' . uri_escape($tamper_format),
+    '/Prefs/SearchOptions.html?Reset=1',
+    '/Prefs/MyRT.html?UpdateSummaryRows=1&SummaryRows=1',
+    '/Search/Build.html?SavedSearchSave=1&SavedSearchDescription=x&Query=' . uri_escape('id > 0'),
+    '/Search/Build.html?SavedSearchDelete=1&SavedSearchLoad=RT::User-1-SavedSearch-1',
+    '/Search/Build.html?Page=2&SavedSearchSave=1&SavedSearchDescription=x&Query=' . uri_escape('id > 0'),
+);
+
+for my $url (@effectful) {
+    $m->add_header( Referer => undef );
+    $m->get_ok($url);
+    $m->title_is( 'Possible cross-site request forgery', "still checked: $url" );
+}
+
+my $display = $root->UserObj->Preferences('SearchDisplay') || {};
+isnt( $display->{Format} // '', $tamper_format, 'search display preferences not rewritten' );
+
+$m->add_header( Referer => undef );
+$m->get_ok( '/Search/Results.html?Query=' . uri_escape('id > 0') . '&Format=' . uri_escape($tamper_format) );
+unlike( $m->content, qr/Possible cross-site request forgery/, 'plain search args pass' );
+
+# The saved searches above trigger uninitialized warnings in SelectSearchesForObjects and
+# EditSearches that are unrelated to shorteners.
+my @unexpected = grep { !/Use of uninitialized value/ } $m->get_warnings;
+is( scalar(@unexpected), 0, 'no unexpected warnings' );
+diag "unexpected warning: $_" for @unexpected;
 
 # Test ReferrerWhitelist configuration options
 RT::Test->stop_server;

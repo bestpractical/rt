@@ -1,7 +1,7 @@
 use strict;
 use warnings;
 
-use RT::Test tests => 13;
+use RT::Test tests => undef;
 
 my ( $baseurl, $m ) = RT::Test->started_ok;
 ok $m->login, 'logged in as root';
@@ -75,3 +75,36 @@ diag "Create a queue";
     ok $queue_id, "found id of the queue in the form, it's #$queue_id";
 }
 
+diag 'the queue page changes nothing without its submit button';
+{
+    my $queue = RT::Test->load_or_create_queue( Name => 'submit test queue' );
+    my $queue_cf = RT::Test->load_or_create_custom_field( Name => 'queue cf', Type => 'FreeformSingle', LookupType => 'RT::Queue' );
+    ok( ( $queue_cf->AddToObject($queue) )[0], 'applied queue cf' );
+
+    my $cf_arg = 'Object-RT::Queue-' . $queue->id . '-CustomField-' . $queue_cf->id . '-Value';
+    $m->get_ok( '/Admin/Queues/Modify.html?id=' . $queue->id . "&Lifecycle=approvals&Description=changed&$cf_arg=changed&$cf_arg-Magic=1" );
+    $queue->Load( $queue->id );
+    is( $queue->Lifecycle, 'default', 'lifecycle not changed' );
+    is_empty( $queue->Description, 'description not changed' );
+    is( $queue->FirstCustomFieldValue( $queue_cf->id ), undef, 'custom field not changed' );
+
+    $m->get_ok('/Admin/Queues/Modify.html?id=new&Name=no-submit-queue');
+    my $new_queue = RT::Queue->new( RT->SystemUser );
+    $new_queue->Load('no-submit-queue');
+    ok( !$new_queue->id, 'queue not created' );
+
+    $m->get_ok( '/Admin/Queues/Modify.html?id=' . $queue->id );
+    $m->submit_form_ok(
+        {   form_name => 'ModifyQueue',
+            fields    => { Lifecycle => 'approvals', Description => 'changed', $cf_arg => 'changed' },
+            button    => 'Submit',
+        },
+        'submitted the queue form'
+    );
+    $queue->Load( $queue->id );
+    is( $queue->Lifecycle,   'approvals', 'lifecycle changed on submit' );
+    is( $queue->Description, 'changed',   'description changed on submit' );
+    is( $queue->FirstCustomFieldValue( $queue_cf->id ), 'changed', 'custom field changed on submit' );
+}
+
+done_testing;

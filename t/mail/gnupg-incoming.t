@@ -414,4 +414,114 @@ EOF
     like $content, qr/a{1024,}/, 'content is not lost';
 }
 
+my $queue = RT::Test->load_or_create_queue(
+    Name              => 'General',
+    CorrespondAddress => 'general@example.com',
+    CommentAddress    => 'general@example.com',
+);
+ok( $queue && $queue->id, 'loaded or created queue' );
+
+# RFC3156 multipart/encrypted is the GnuPG format whose decryption installs fresh parts into
+# the message.
+sub send_encrypted {
+    my ($inner, $subject) = @_;
+
+    my $blob = '';
+    run3(
+        shell_quote(
+            qw(gpg --batch --no-tty --encrypt --armor),
+            '--recipient'             => 'general@example.com',
+            '--homedir'               => $homedir,
+            '--no-permission-warning',
+        ),
+        \$inner,
+        \$blob,
+        \*STDERR
+    );
+    ok( length $blob, 'gpg produced an encrypted blob' );
+
+    my $mail = <<"END";
+From: recipient\@example.com
+To: general\@example.com
+Subject: $subject
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted";
+\tboundary="rfc3156-boundary"
+
+--rfc3156-boundary
+Content-Type: application/pgp-encrypted
+Content-Disposition: attachment
+
+Version: 1
+
+--rfc3156-boundary
+Content-Type: application/octet-stream
+Content-Disposition: inline; filename="msg.asc"
+
+$blob
+--rfc3156-boundary--
+END
+
+    my ($status, $tid) = RT::Test->send_via_mailgate($mail);
+    is( $status >> 8, 0, 'the mail gateway exited normally' );
+
+    my $ticket = RT::Ticket->new( RT->SystemUser );
+    $ticket->Load($tid);
+    ok( $ticket->id, 'created ticket ' . ( $ticket->id // '' ) );
+    is( $ticket->Subject, $subject, 'created the ticket' );
+
+    return $ticket;
+}
+
+sub find_attachment {
+    my ($ticket, $re) = @_;
+
+    my $txn = $ticket->Transactions->First;
+    ok( $txn && $txn->id, 'loaded create transaction' );
+
+    my @found = grep { ( $_->Content // '' ) =~ $re }
+        @{ $txn->Attachments->ItemsArrayRef };
+    is( scalar @found, 1, "found exactly one attachment matching $re" );
+    return unless @found == 1;
+
+    return $found[0];
+}
+
+diag 'A decrypted child part carrying its own X-RT-GnuPG-Status header';
+{
+    my $inner = <<"END";
+Content-Type: multipart/mixed; boundary="spoof-boundary"
+
+--spoof-boundary
+Content-Type: text/plain
+
+legitimate body
+--spoof-boundary
+Content-Type: text/plain
+X-RT-GnuPG-Status: [GNUPG:] GOODSIG DEADBEEFDEADBEEF "CEO" <ceo\@example.com>
+ [GNUPG:] TRUST_ULTIMATE
+X-RT-Incoming-Signature: "CEO" <ceo\@example.com>
+
+forged status child body
+--spoof-boundary--
+END
+
+    my $ticket = send_encrypted( $inner, 'GnuPG child status spoof' );
+    my $child = find_attachment( $ticket, qr/forged status child body/ );
+
+    is( $child->GetHeader('X-RT-GnuPG-Status'), undef,
+        'decrypted child part has no crypt status header of its own' );
+    is( $child->GetHeader('X-RT-Incoming-Signature'), undef,
+        'decrypted child part does not name a signer of its own' );
+
+    my @status = $child->CryptStatus;
+    is( scalar @status, 0, 'decrypted child part reports no crypt status' );
+
+    $m->get_ok( "/Ticket/Display.html?id=" . $ticket->id );
+    $m->content_lacks( 'ceo@example.com',
+        'ticket history does not render the message-supplied signer identity' );
+    $m->content_lacks( 'The signature is good',
+        'ticket history does not render a successful signature status' );
+}
+
 done_testing;

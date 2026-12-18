@@ -134,11 +134,85 @@ my $tickets = RT::Tickets->new($curruser);
 $tickets->FromSQL($loadedsearch1->GetParameter('Query'));
 is($tickets->Count, 1, "Found a ticket");
 
-# This should fail -- wrong object.
-# my $loadedsearch2 = RT::SavedSearch->new($curruser);
-# $loadedsearch2->Load('RT::User-'.$curruser->Id, $groupsearch->Id);
-# isnt($loadedsearch2->Id, $othersearch->Id, "Didn't load groupsearch as mine");
-# ...but this should succeed.
+diag 'RT::SavedSearch->Load must bind the container to the id';
+{
+    my $victim = RT::Test->load_or_create_user( Name => 'victim' );
+    ok( $victim->PrincipalObj->GrantRight( Object => RT->System, Right => $_ ), "granted victim $_" )
+        for qw/ModifySelf CreateSavedSearch LoadSavedSearch/;
+
+    my ( $dashboard_id, $dashboard_msg ) = $victim->AddAttribute(
+        Name        => 'Dashboard',
+        Description => 'Victim dashboard',
+        Content     => { Panes => { body => [] } },
+    );
+    ok( $dashboard_id, "created victim Dashboard attribute: $dashboard_msg" );
+
+    my $victim_search = RT::SavedSearch->new( RT::CurrentUser->new($victim) );
+    ( $ret, $msg ) = $victim_search->Save(
+        Privacy      => 'RT::User-' . $victim->Id,
+        Name         => 'Victim search',
+        Type         => 'Ticket',
+        SearchParams => { Query => "Subject LIKE 'CONFIDENTIAL-MERGER'" },
+    );
+    ok( $ret, "victim saved a private search: $msg" );
+
+    my ( $encrypt_id, $encrypt_msg ) = $queue->AddAttribute( Name => 'Encrypt', Content => 1 );
+    ok( $encrypt_id, "created queue Encrypt attribute: $encrypt_msg" );
+
+    # Anyone may name RT::System as their container, so only the name check guards its attributes
+    my ($system_dashboard) = RT::System->new( RT->SystemUser )->Attributes->Named('Dashboard');
+    ok( $system_dashboard && $system_dashboard->Id, 'found the system Dashboard attribute' );
+
+    my $privacy = 'RT::User-' . $curruser->Id;
+    my @logged;
+    {
+        local $SIG{__WARN__} = sub { push @logged, @_ };
+
+        {
+            my $search = RT::SavedSearch->new($curruser);
+            my ( $ok, $msg ) = $search->Load( $privacy, $dashboard_id );
+            ok( !$ok, "own container plus victim Dashboard id is refused: $msg" );
+            is( $search->Id, 0, 'nothing is left loaded on the object' );
+        }
+
+        {
+            my $search = RT::SavedSearch->new($curruser);
+            my ( $ok, $msg ) = $search->Load( $privacy, $victim_search->Id );
+            ok( !$ok, "own container plus victim search id is refused: $msg" );
+            is( $search->Id, 0, 'nothing is left loaded on the object' );
+        }
+
+        {
+            my $search = RT::SavedSearch->new($curruser);
+            my ( $ok, $msg ) = $search->Load( $privacy, $encrypt_id );
+            ok( !$ok, "own container plus queue Encrypt id is refused: $msg" );
+        }
+
+        {
+            my $search = RT::SavedSearch->new($curruser);
+            my ( $ok, $msg ) = $search->LoadById($dashboard_id);
+            ok( !$ok, "LoadById on a Dashboard attribute is refused: $msg" );
+        }
+
+        {
+            my $search = RT::SavedSearch->new($curruser);
+            my ( $ok, $msg ) = $search->Load( 'RT::System-1', $system_dashboard->Id );
+            ok( !$ok, "the system Dashboard attribute is not a saved search: $msg" );
+            is( $search->Id, 0, 'nothing is left loaded on the object' );
+        }
+    }
+
+    my $attr = RT::Attribute->new( RT->SystemUser );
+    $attr->Load($dashboard_id);
+    is( $attr->Name,        'Dashboard',        'victim Dashboard still named Dashboard' );
+    is( $attr->Description, 'Victim dashboard', 'victim Dashboard description unchanged' );
+    is( $attr->ObjectId,    $victim->Id,        'victim Dashboard still owned by the victim' );
+
+    ok( scalar @logged, 'the refusals were logged' );
+    is( scalar( grep { !/is not stored on object|tried to load container user|Could not load object/ } @logged ),
+        0, 'nothing was logged except the expected refusals' );
+}
+
 my $loadedsearch3 = RT::SavedSearch->new($curruser);
 $loadedsearch3->Load('RT::Group-'.$ingroup->Id, $groupsearch->Id);
 is($loadedsearch3->Id, $groupsearch->Id, "Loaded groupsearch");
@@ -189,5 +263,58 @@ is($allsearches->Count, 2, "Found all searchuser's searches");
 ok($ret, "Deleted genericsearch");
 $allsearches->LimitToPrivacy('RT::User-'.$curruser->Id);
 is($allsearches->Count, 1, "Found all searchuser's searches after deletion");
+
+diag 'Privacy names the object that was resolved, not the string that was passed';
+
+# Only the first two fields of a privacy are looked at, so this one saves to the user
+my $junk = 'RT::User-' . $curruser->Id . '-junk';
+
+{
+    my $search = RT::SavedSearch->new($curruser);
+    my ( $ok, $msg ) = $search->Save(
+        Privacy      => $junk,
+        Name         => 'Junk privacy API',
+        Type         => 'Ticket',
+        SearchParams => { Query => 'id>8' },
+    );
+    ok( $ok, "saved with a trailing-junk privacy: $msg" );
+    is( $search->Privacy, 'RT::User-' . $curruser->Id, 'Save canonicalizes the privacy' );
+
+    my $reload = RT::SavedSearch->new($curruser);
+    ok( $reload->Load( $junk, $search->Id ), 'loaded it back with the same privacy' );
+    is( $reload->Privacy, 'RT::User-' . $curruser->Id, 'Load canonicalizes the privacy' );
+}
+
+diag 'A privacy that names nothing is refused rather than half resolved';
+
+# Only a SuperUser may name a container other than their own, so only they reach the branch
+# that hands back an object that never loaded.
+for my $privacy ( 'RT::User-99999', 'RT::Group-99999' ) {
+    my $existing = RT::Attributes->new( RT->SystemUser );
+    $existing->Limit( FIELD => 'Name', VALUE => 'SavedSearch' );
+    my $count = $existing->Count;
+
+    my @warned;
+    local $SIG{__WARN__} = sub { push @warned, @_ };
+
+    my $search = RT::SavedSearch->new( RT::CurrentUser->new( RT->SystemUser ) );
+    my ( $ok, $msg ) = $search->Save(
+        Privacy      => $privacy,
+        Name         => "Orphan $privacy",
+        Type         => 'Ticket',
+        SearchParams => { Query => 'id>9' },
+    );
+    ok( !$ok, "saving to $privacy is refused: $msg" );
+
+    my $after = RT::Attributes->new( RT->SystemUser );
+    $after->Limit( FIELD => 'Name', VALUE => 'SavedSearch' );
+    is( $after->Count, $count, "no search was stored under $privacy" );
+
+    my $load = RT::SavedSearch->new( RT::CurrentUser->new( RT->SystemUser ) );
+    ( $ok, $msg ) = $load->Load( $privacy, $mysearch->Id );
+    ok( !$ok, "loading from $privacy is refused: $msg" );
+
+    is_deeply( [ grep {/uninitialized/} @warned ], [], "$privacy was not resolved far enough to warn" );
+}
 
 done_testing();

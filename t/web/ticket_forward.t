@@ -237,6 +237,43 @@ diag "Forward Transaction with attachments but no 'content' part" if $ENV{TEST_V
 }
 RT::Test->clean_caught_mails;
 
+diag "Forward Transaction of a merged ticket" if $ENV{TEST_VERBOSE};
+{
+    my $merged = RT::Test->create_ticket(
+        Queue   => 1,
+        Subject => 'test forward of a merged ticket',
+        Content => 'merged ticket content',
+    );
+
+    my $txns = $merged->Transactions;
+    $txns->Limit( FIELD => 'Type', VALUE => 'Create' );
+    my $txn = $txns->First;
+
+    my $ticket = RT::Test->create_ticket(
+        Queue   => 1,
+        Subject => 'test forward merge target',
+    );
+
+    my ( $ok, $msg ) = $merged->MergeInto( $ticket->id );
+    ok( $ok, 'merged the ticket' ) or diag $msg;
+    RT::Test->clean_caught_mails;
+
+    $m->get_ok( $baseurl . '/Ticket/Forward.html?id=' . $ticket->id . '&QuoteTransaction=' . $txn->id );
+    $m->submit_form(
+        form_name => 'ForwardMessage',
+        fields    => {
+            To => 'rt-to@example.com',
+        },
+        button => 'ForwardAndReturn'
+    );
+    $m->content_like( qr/Forwarded .*?Transaction #\d+.*? to &lt;rt-to\@example\.com&gt;/, 'txn msg' );
+
+    my ($mail) = RT::Test->fetch_caught_mails;
+    like( $mail, qr!To: rt-to\@example.com!i,          'To field' );
+    like( $mail, qr!This is a forward of transaction!, 'content' );
+    like( $mail, qr!merged ticket content!,            'merged ticket content' );
+}
+
 diag "Forward Ticket Template with a Subject: line" if $ENV{TEST_VERBOSE};
 {
 
@@ -288,6 +325,139 @@ diag "Forward Transaction with non-ascii subject" if $ENV{TEST_VERBOSE};
         like( Encode::decode("UTF-8", RT::I18N::DecodeMIMEWordsToUTF8( $1, 'Subject' )), qr/$subject/, 'non-ascii subject' );
     }
     $m->content_contains( $subject, 'non-ascii subject got displayed correctly' );
+}
+
+diag "Forward only tickets and transactions the current user can see" if $ENV{TEST_VERBOSE};
+{
+    my $secret_queue   = RT::Test->load_or_create_queue( Name => 'Secret' );
+    my $open_queue     = RT::Test->load_or_create_queue( Name => 'Open' );
+    my $noshow_queue   = RT::Test->load_or_create_queue( Name => 'NoShow' );
+    my $readonly_queue = RT::Test->load_or_create_queue( Name => 'ReadOnly' );
+
+    my $attacker = RT::Test->load_or_create_user( Name => 'attacker', Password => 'password' );
+    my $attacker_user = RT::CurrentUser->new($attacker);
+
+    # NoShow mirrors what a global ForwardMessage grant gives: forward without read.
+    RT::Test->set_rights(
+        {   Principal => $attacker,
+            Object    => $open_queue,
+            Right     => [qw(SeeQueue ShowTicket CreateTicket ForwardMessage)],
+        },
+        {   Principal => $attacker,
+            Object    => $noshow_queue,
+            Right     => [qw(SeeQueue ForwardMessage)],
+        },
+        {   Principal => $attacker,
+            Object    => $readonly_queue,
+            Right     => [qw(SeeQueue ShowTicket)],
+        },
+    );
+
+    my $secret_mime = MIME::Entity->build( Type => 'multipart/mixed', Subject => 'secret subject' );
+    $secret_mime->attach( Type => 'text/plain', Data     => 'SECRETBODYCONTENT' );
+    $secret_mime->attach( Type => 'text/plain', Filename => 'secret.txt', Data => 'SECRETATTACHMENT' );
+
+    my $secret_ticket = RT::Test->create_ticket(
+        Queue   => $secret_queue->id,
+        Subject => 'secret subject',
+        MIMEObj => $secret_mime,
+    );
+
+    my $open_ticket = RT::Test->create_ticket(
+        Queue   => $open_queue->id,
+        Subject => 'open subject',
+        Content => 'open content',
+    );
+    $open_ticket->Comment( Content => 'PRIVATECOMMENT' );
+
+    my $noshow_ticket = RT::Test->create_ticket(
+        Queue   => $noshow_queue->id,
+        Subject => 'hidden subject',
+        Content => 'HIDDENTICKETCONTENT',
+    );
+
+    my $readonly_ticket = RT::Test->create_ticket(
+        Queue   => $readonly_queue->id,
+        Subject => 'readonly subject',
+        Content => 'BORROWEDCONTENT',
+    );
+
+    my $agent = RT::Test::Web->new;
+    ok( $agent->login( 'attacker', 'password' ), 'logged in as the attacker' );
+
+    my @cases = (
+        [ txn_of( $secret_ticket, 'Create' ), qr/SECRETBODYCONTENT|SECRETATTACHMENT/, 'of a ticket in another queue' ],
+        [ txn_of( $open_ticket, 'Comment' ), qr/PRIVATECOMMENT/, 'the user may not see' ],
+        [ txn_of( $readonly_ticket, 'Create' ), qr/BORROWEDCONTENT/, 'on a ticket the user may not forward' ],
+    );
+
+    for my $case (@cases) {
+        my ( $txn, $content, $desc ) = @$case;
+
+        diag "the web form refuses a transaction $desc" if $ENV{TEST_VERBOSE};
+        {
+            RT::Test->clean_caught_mails;
+
+            $agent->get_ok( $baseurl . '/Ticket/Forward.html?id=' . $open_ticket->id . '&QuoteTransaction=' . $txn->id );
+            ok( !$agent->form_name('ForwardMessage'), 'no forward form' );
+            $agent->warning_like( qr/Permission Denied/, 'access denied' );
+            $agent->content_contains( 'Permission Denied', 'got Permission Denied instead of the forward form' );
+
+            my @mails = RT::Test->fetch_caught_mails;
+            is( scalar @mails, 0, 'no mail was sent' );
+            $agent->content_unlike( $content, 'content was not disclosed' );
+        }
+
+        diag "RT::Ticket::Forward refuses a transaction $desc" if $ENV{TEST_VERBOSE};
+        {
+            my $ticket = RT::Ticket->new($attacker_user);
+            $ticket->Load( $open_ticket->id );
+
+            my $as_attacker = RT::Transaction->new($attacker_user);
+            $as_attacker->Load( $txn->id );
+
+            RT::Test->clean_caught_mails;
+
+            my ( $ok, $msg ) = $ticket->Forward( Transaction => $as_attacker, To => 'attacker@example.com' );
+            ok( !$ok, 'Forward failed' );
+            is( $msg, 'Permission Denied', 'with Permission Denied' );
+            is( scalar RT::Test->fetch_caught_mails, 0, 'no mail was sent' );
+        }
+    }
+
+    diag "the web form refuses a ticket the user may not see" if $ENV{TEST_VERBOSE};
+    {
+        RT::Test->clean_caught_mails;
+
+        $agent->get_ok( $baseurl . '/Ticket/Forward.html?id=' . $noshow_ticket->id );
+        ok( !$agent->form_name('ForwardMessage'), 'no forward form' );
+        $agent->warning_like( qr/Permission Denied/, 'access denied' );
+        $agent->content_contains( 'Permission Denied', 'got Permission Denied instead of the forward form' );
+
+        my @mails = RT::Test->fetch_caught_mails;
+        is( scalar @mails, 0, 'no mail was sent' );
+        $agent->content_unlike( qr/HIDDENTICKETCONTENT/, 'content was not disclosed' );
+    }
+
+    diag "RT::Ticket::Forward refuses a ticket the user may not see" if $ENV{TEST_VERBOSE};
+    {
+        my $ticket = RT::Ticket->new($attacker_user);
+        $ticket->Load( $noshow_ticket->id );
+
+        RT::Test->clean_caught_mails;
+
+        my ( $ok, $msg ) = $ticket->Forward( To => 'attacker@example.com' );
+        ok( !$ok, 'Forward failed' );
+        is( $msg, 'Permission Denied', 'with Permission Denied' );
+        is( scalar RT::Test->fetch_caught_mails, 0, 'no mail was sent' );
+    }
+}
+
+sub txn_of {
+    my ( $ticket, $type ) = @_;
+    my $txns = $ticket->Transactions;
+    $txns->Limit( FIELD => 'Type', VALUE => $type );
+    return $txns->First;
 }
 
 done_testing;

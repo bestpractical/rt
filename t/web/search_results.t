@@ -23,6 +23,18 @@ $m->text_like( qr/alice.*bob.*richard/i, 'Order by Requestors ASC' );
 $m->follow_link_ok( { text => 'Requestor' } );
 $m->text_like( qr/richard.*bob.*alice/i, , 'Order by Requestors DESC' );
 
+diag "Column alignment from the Format is escaped in the header";
+{
+    my $align = q{left" title="injected};
+    my $uri   = URI->new("$baseurl/Search/Results.html");
+    $uri->query_form( Query => 'id > 0', Format => "'__id__/ALIGN:$align'" );
+    $m->get_ok($uri);
+
+    my $header = $m->dom->at('table.ticket-list th.collection-as-table');
+    is( $header->attr('style'), "text-align: $align", 'alignment stays inside the style attribute' );
+    is( $header->attr('title'), undef, 'alignment adds no attribute of its own' );
+}
+
 diag "Test extended status column map when 'UseSQLForACLChecks' is false";
 {
     RT::Test->stop_server;

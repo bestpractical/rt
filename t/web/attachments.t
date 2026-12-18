@@ -605,4 +605,57 @@ diag "Image attachments are shown by SHA";
     $m3->next_warning_like( qr/Attachment $shas[0] could not be loaded/, 'Got not found warning' );
 }
 
+diag "Calendar attachment with markup in the filename";
+{
+    # The filename is rendered as element text, so the payload needs no quote to break out of an
+    # attribute.
+    my $filename = q{<img src=x onerror=alert(1)>meeting.ics};
+    my $calendar = RT::Test->file_content(CalendarFile);
+
+    my $mail = <<"EOM";
+From: root\@localhost
+To: general\@example.com
+Subject: Meeting invitation with markup in the filename
+Message-ID: <calendar-filename\@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="calendar-boundary"
+
+--calendar-boundary
+Content-Type: text/plain; charset="utf-8"
+
+Please join us.
+
+--calendar-boundary
+Content-Type: text/calendar; charset="utf-8"
+Content-Disposition: attachment; filename="$filename"
+
+$calendar
+--calendar-boundary--
+EOM
+
+    my ( $status, $id ) = RT::Test->send_via_mailgate($mail);
+    is( $status >> 8, 0, 'mail gateway exited normally' );
+    ok( $id, "created ticket #$id" );
+
+    my $ticket = RT::Ticket->new( RT->SystemUser );
+    $ticket->Load($id);
+    is( $ticket->Id, $id, "loaded ticket #$id" );
+
+    my $attachments = $ticket->Transactions->First->Attachments;
+    my ($calendar_part) = grep { lc $_->ContentType eq 'text/calendar' } @{ $attachments->ItemsArrayRef };
+    ok( $calendar_part, 'transaction has a text/calendar part' );
+    is( $calendar_part->Filename, $filename, 'stored filename is the crafted filename' );
+
+    $m->goto_ticket($id);
+
+    my $span = $m->dom->at('div.downloadattachment span.downloadfilename');
+    ok( $span, 'found the calendar download filename' );
+    is( $span->text, $filename, 'filename renders as text, with its markup escaped' );
+    is( $span->children->size, 0, 'filename produced no child elements' );
+    is( $m->dom->find('div.downloadattachment img')->size,
+        0, 'the crafted filename produced no img element' );
+    $m->content_contains( '<span class="downloadfilename">&lt;img src=x onerror=alert&#40;1&#41;&gt;meeting.ics</span>',
+        'filename markup is HTML-escaped in the raw response' );
+}
+
 done_testing;

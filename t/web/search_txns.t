@@ -121,4 +121,28 @@ diag "TicketStatus in Format";
     $m->text_contains('open', 'TicketStatus is displayed');
 }
 
+diag 'Custom field names in the transaction query builder are escaped';
+{
+    my $xss = RT::Test->xss_payload;
+
+    my $cf = RT::CustomField->new( RT->SystemUser );
+    my ( $ok, $msg ) = $cf->Create(
+        Name       => "Ticket CF $xss",
+        Type       => 'Freeform',
+        MaxValues  => 1,
+        LookupType => RT::Ticket->CustomFieldLookupType,
+    );
+    ok( $ok, "created a ticket custom field with markup in its name: $msg" );
+    ( $ok, $msg ) = $cf->AddToObject(RT::Queue->new( RT->SystemUser ));
+    ok( $ok, "applied the custom field globally: $msg" );
+
+    $m->get_ok( $baseurl . '/Search/Build.html?NewQuery=1&Class=RT::Transactions&ObjectType=RT::Ticket' );
+    $m->no_injected_markup_ok('transaction query builder');
+
+    my $option = 'select[name="ValueOfCFName"] option[value^="Ticket CF"]';
+    ok( $m->dom->at($option), 'transaction query builder renders the custom field name select' );
+    $m->dom_attr_is( $option, 'value', $cf->Name, 'custom field option value is a single attribute' );
+    $m->dom_text_is( $option, $cf->Name, 'custom field option label is rendered as text' );
+}
+
 done_testing;

@@ -1,6 +1,7 @@
 use strict;
 use warnings;
 
+use HTTP::Request::Common;
 use RT::Test tests => undef;
 use Test::Warn;
 
@@ -295,6 +296,140 @@ note "apply scrip in different stage to different queues";
     my (@matches) = $m->content =~ /test stage/g;
     # regression
     is scalar @matches, 1, 'scrip mentioned only once';
+}
+
+diag "changing the stage of a global scrip requires ModifyScrips";
+{
+    my $scrip = RT::Scrip->new( RT->SystemUser );
+    my ($sid, $msg) = $scrip->Create(
+        Description       => 'test stage rights',
+        Queue             => 0,
+        ScripCondition    => 'On Create',
+        ScripAction       => 'User Defined',
+        CustomPrepareCode => 'return 1',
+        CustomCommitCode  => 'return 1',
+        Template          => 'Blank',
+        Stage             => 'TransactionCreate',
+    );
+    ok( $sid, 'created a global scrip' ) or diag "error: $msg";
+
+    my $user = RT::Test->load_or_create_user( Name => 'delegate', Password => 'password' );
+    ok( $user->id, 'created a user' );
+    ok( $user->PrincipalObj->GrantRight( Right => 'ShowConfigTab', Object => RT->System ),
+        'granted ShowConfigTab' );
+    ok( !$user->HasRight( Right => 'ModifyScrips', Object => RT->System ),
+        'no ModifyScrips globally' );
+
+    my $delegate_m = RT::Test::Web->new;
+    ok( $delegate_m->login( 'delegate', 'password' ), 'logged in as the delegate' );
+
+    is( scrip_stage($sid), 'TransactionCreate', 'the scrip runs on transaction create' );
+
+    $delegate_m->get_ok( $baseurl . '/Admin/Scrips/Objects.html?id=' . $sid );
+    ok( $delegate_m->form_name('AddRemoveScrip') );
+    $delegate_m->select( 'Stage' => 'Batch' );
+    $delegate_m->click('Update');
+    $delegate_m->text_contains( 'Permission Denied', 'the stage change was refused' );
+    is( scrip_stage($sid), 'TransactionCreate', 'global scrip stage is unchanged' );
+
+    diag "the same page still works with ModifyScrips";
+    ok( $user->PrincipalObj->GrantRight( Right => 'ModifyScrips', Object => RT->System ),
+        'granted ModifyScrips globally' );
+
+    $delegate_m->get_ok( $baseurl . '/Admin/Scrips/Objects.html?id=' . $sid );
+    ok( $delegate_m->form_name('AddRemoveScrip') );
+    $delegate_m->select( 'Stage' => 'Batch' );
+    $delegate_m->click('Update');
+    is( scrip_stage($sid), 'TransactionBatch', 'global scrip stage was changed' );
+}
+
+sub scrip_stage {
+    my $id     = shift;
+    my $record = RT::ObjectScrip->new( RT->SystemUser );
+    $record->LoadByCols( Scrip => $id, ObjectId => 0 );
+    return $record->Stage;
+}
+
+my $order_queue = RT::Test->load_or_create_queue( Name => 'Hidden scrip queue' );
+ok( $order_queue->id, 'created a queue' );
+
+my @local  = map { create_scrip( Queue => $order_queue->id ) } 1 .. 2;
+my @global = map { create_scrip( Queue => 0 ) } 1 .. 2;
+
+my $order_delegate = RT::Test->load_or_create_user( Name => 'order-delegate', Password => 'password' );
+ok( $order_delegate->id, 'created a user' );
+ok( $order_delegate->PrincipalObj->GrantRight( Right => 'ShowConfigTab', Object => RT->System ), 'granted ShowConfigTab' );
+ok( $order_delegate->PrincipalObj->GrantRight( Right => 'SeeQueue',   Object => $order_queue ), 'granted SeeQueue on the queue' );
+ok( $order_delegate->PrincipalObj->GrantRight( Right => 'ShowScrips', Object => $order_queue ), 'granted ShowScrips on the queue' );
+
+ok( !$order_delegate->HasRight( Right => 'ModifyScrips', Object => $order_queue ), 'no ModifyScrips on the queue' );
+ok( !$order_delegate->HasRight( Right => 'ModifyScrips', Object => RT->System ), 'no ModifyScrips globally' );
+
+my $order_m = RT::Test::Web->new;
+ok( $order_m->login( 'order-delegate', 'password' ), 'logged in as the delegate' );
+
+diag 'scrips of a queue the delegate cannot administer';
+{
+    my $page  = $baseurl . '/Admin/Queues/Scrips.html?id=' . $order_queue->id;
+    my @order = scrip_order( $order_queue->id, @local );
+
+    $order_m->request( GET( $page . '&MoveScripDown=' . $local[0]->id, Referer => $page ) );
+    is( $order_m->status, 403, 'move was forbidden' );
+    $order_m->warning_like( qr/Permission Denied/ );
+    is_deeply( [ scrip_order( $order_queue->id, @local ) ], \@order, 'queue scrip order is unchanged' );
+}
+
+diag 'global scrips';
+{
+    my $page  = $baseurl . '/Admin/Global/Scrips.html';
+    my @order = scrip_order( 0, @global );
+
+    $order_m->request( GET( $page . '?MoveScripDown=' . $global[0]->id, Referer => $page ) );
+    is( $order_m->status, 403, 'move was forbidden' );
+    $order_m->warning_like( qr/Permission Denied/ );
+    is_deeply( [ scrip_order( 0, @global ) ], \@order, 'global scrip order is unchanged' );
+}
+
+diag 'the same pages still work for users with the admin rights';
+{
+    ok( $order_delegate->PrincipalObj->GrantRight( Right => 'ModifyScrips', Object => $order_queue ),
+        'granted ModifyScrips on the queue' );
+    ok( $order_delegate->PrincipalObj->GrantRight( Right => 'ModifyScrips', Object => RT->System ),
+        'granted ModifyScrips globally' );
+
+    my $page = $baseurl . '/Admin/Queues/Scrips.html?id=' . $order_queue->id;
+    my @order = scrip_order( $order_queue->id, @local );
+    $order_m->request( GET( $page . '&MoveScripDown=' . $order[0], Referer => $page ) );
+    is_deeply( [ scrip_order( $order_queue->id, @local ) ], [ reverse @order ], 'queue scrip order was changed' );
+
+    $page  = $baseurl . '/Admin/Global/Scrips.html';
+    @order = scrip_order( 0, @global );
+    $order_m->request( GET( $page . '?MoveScripDown=' . $order[0], Referer => $page ) );
+    is_deeply( [ scrip_order( 0, @global ) ], [ reverse @order ], 'global scrip order was changed' );
+}
+
+sub create_scrip {
+    local $Test::Builder::Level = $Test::Builder::Level + 1;
+    my $scrip = RT::Scrip->new( RT->SystemUser );
+    my ( $id, $msg ) = $scrip->Create(
+        ScripCondition    => 'On Create',
+        ScripAction       => 'User Defined',
+        CustomPrepareCode => 'return 1',
+        CustomCommitCode  => 'return 1',
+        Template          => 'Blank',
+        Stage             => 'TransactionCreate',
+        @_,
+    );
+    ok( $id, 'created a scrip' ) or diag "error: $msg";
+    return $scrip;
+}
+
+sub scrip_order {
+    my ( $object_id, @scrips ) = @_;
+    my %wanted  = map { $_->id => 1 } @scrips;
+    my $records = RT::ObjectScrips->new( RT->SystemUser );
+    $records->LimitToObjectId($object_id);
+    return grep { $wanted{$_} } map { $_->Scrip } @{ $records->ItemsArrayRef };
 }
 
 note "test scrip logging";

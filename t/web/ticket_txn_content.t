@@ -2,6 +2,8 @@ use strict;
 use warnings;
 
 use RT::Test;
+use MIME::Entity;
+use URI::Escape;
 my $plain_file = File::Spec->catfile( RT::Test->temp_directory, 'attachment.txt' );
 open my $plain_fh, '>', $plain_file or die $!;
 print $plain_fh "this is plain content";
@@ -397,6 +399,181 @@ diag "same message with PreferRichText off: the plain downgrade wins";
     my $bodies = history_bodies($alt_id);
     like( $bodies, qr/PLAINDOWNGRADEMARKER/, 'PreferRichText off: text/plain downgrade is displayed' );
     unlike( $bodies, qr/HTMLBODYMARKER/, 'PreferRichText off: text/html body is suppressed (no duplicate)' );
+}
+
+$m->no_warnings_ok;
+
+my $breakout = '" data-rtprobe="1';
+my $scheme   = 'javascript:window.rtprobe=1//';
+
+my $history_queue = RT::Test->load_or_create_queue( Name => 'General' );
+ok( $history_queue->id, 'loaded the General queue' );
+
+my $requestor = RT::Test->load_or_create_user( Name => 'requestor', Password => 'password', Privileged => 0 );
+ok( $requestor->id, 'created the unprivileged user who reads self service' );
+
+ok( RT::Test->set_rights(
+        {   Principal => $requestor,
+            Object    => $history_queue,
+            Right     => [qw(SeeQueue ShowTicket)],
+        },
+    ),
+    'granted the unprivileged user enough rights to read the ticket'
+);
+
+my $mime = MIME::Entity->build(
+    Type    => 'multipart/mixed',
+    From    => 'requestor@example.com',
+    Subject => 'renderer paths',
+);
+$mime->attach( Type => 'text/plain', Data => 'the message' );
+
+# the inline image is rendered from the attachment path the renderer is given
+$mime->attach(
+    Type        => 'image/gif',
+    Filename    => 'pixel.gif',
+    Disposition => 'inline',
+    Encoding    => 'base64',
+    Data        => pack( 'H*',
+        '47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b' ),
+);
+
+my $ticket = RT::Ticket->new( RT->SystemUser );
+my ( $ticket_id, $txn_id, $msg ) = $ticket->Create(
+    Queue   => $history_queue->id,
+    Subject => 'renderer paths',
+    MIMEObj => $mime,
+);
+ok( $ticket_id, "created the ticket under test: $msg" );
+ok( $txn_id,    'and got its create transaction' );
+
+my $attachments = RT::Attachments->new( RT->SystemUser );
+$attachments->Limit( FIELD => 'TransactionId', VALUE => $txn_id );
+$attachments->Limit( FIELD => 'ContentType',   VALUE => 'image/gif' );
+my $image = $attachments->First;
+ok( $image->id, 'found the image part' );
+my $image_sha = $image->SHA;
+ok( $image_sha, 'and the image is served by its SHA' );
+
+my $web_path = RT->Config->Get('WebPath');
+my $txn_page = "/Transaction/Display.html?id=$txn_id";
+
+diag 'a link base that is not a path into RT';
+{
+    for my $arg (qw(DisplayPath AttachmentPath UpdatePath ForwardPath EmailRecordPath EncryptionPath)) {
+        for my $payload ( $scheme, $breakout ) {
+            $m->get_ok( $txn_page . "&$arg=" . uri_escape($payload) );
+            no_probe( $m, "$arg carrying '$payload'" );
+
+            is( permalink($m)->attr('href'),
+                "$web_path/Transaction/Display.html?id=$txn_id",
+                'the discarded display path leaves the permalink the renderer builds'
+            ) if $arg eq 'DisplayPath';
+
+            is( $m->dom->at('div.messagebody img')->attr('src'),
+                "$web_path/Ticket/Attachment/$image_sha",
+                'the discarded attachment path leaves the image the one the renderer builds'
+            ) if $arg eq 'AttachmentPath';
+
+            logged_drop( $m, $arg );
+        }
+    }
+}
+
+diag 'the reverse order link of the history header';
+{
+    for my $payload ( $scheme, $breakout ) {
+        $m->get_ok( $txn_page . '&SingleTransaction=0&ReverseHistoryOrderLink=' . uri_escape($payload) );
+        no_probe( $m, "ReverseHistoryOrderLink carrying '$payload'" );
+        ok( !$m->dom->at('a[href*="rtprobe"]'), 'and no link carries it either' );
+
+        my $reverse = $m->dom->at('a[href*="ReverseTxns"]');
+        ok( $reverse, 'the header still offers to reverse the history' );
+        like( $reverse ? $reverse->attr('href') : '',
+            qr{^\?ForceShowHistory=1;ReverseTxns=(?:ASC|DESC);id=$txn_id\#},
+            'the discarded link leaves the one the header builds for itself'
+        );
+
+        logged_drop( $m, 'ReverseHistoryOrderLink' );
+    }
+}
+
+diag 'a link base whose entities decode to a protocol relative URL';
+{
+    # this passes the internal path check, and only becomes a host if the browser
+    # gets the entities unescaped
+    my $entities = '&#47;&#47;evil.example';
+
+    $m->get_ok( $txn_page . '&AttachmentPath=' . uri_escape($entities) );
+
+    my $src = $m->dom->at('div.messagebody img')->attr('src');
+    is( $src, "$entities/$image_sha",
+        'the entities stay text in the image source' );
+    unlike( $src, qr{^//}, 'so the reader fetches no image from another host' );
+
+    $m->get_ok( $txn_page . '&SingleTransaction=0&ReverseHistoryOrderLink=' . uri_escape($entities) );
+
+    my $reverse = $m->dom->at('a[href*="evil.example"]');
+    ok( $reverse, 'the header renders the reverse order link it was handed' );
+    my $href = $reverse ? $reverse->attr('href') : '';
+    like( $href, qr{^\Q$entities\E}, 'with its entities left as text' );
+    unlike( $href, qr{^//}, 'so the option navigates nowhere off site' );
+}
+
+diag 'the same from the self service page';
+{
+    my $self_service = RT::Test::Web->new;
+    ok( $self_service->login( 'requestor', 'password' ), 'logged in as the unprivileged user' );
+
+    my $page = "/SelfService/Transaction/Display.html?id=$txn_id";
+
+    for my $arg (qw(DisplayPath AttachmentPath)) {
+        for my $payload ( $scheme, $breakout ) {
+            $self_service->get_ok( $page . "&$arg=" . uri_escape($payload) );
+            no_probe( $self_service, "$arg carrying '$payload' in self service" );
+
+            is( permalink($self_service)->attr('href'),
+                "$web_path/SelfService/Transaction/Display.html?id=$txn_id",
+                "$payload is discarded for a self service reader too"
+            ) if $arg eq 'DisplayPath';
+
+            is( $self_service->dom->at('div.messagebody img')->attr('src'),
+                "$web_path/SelfService/Attachment/$image_sha",
+                'and the image comes from the self service attachment path'
+            ) if $arg eq 'AttachmentPath';
+
+            logged_drop( $self_service, $arg );
+        }
+    }
+}
+
+sub permalink {
+    my $agent = shift;
+    my $link  = $agent->dom->at(qq{a[name="txn-$txn_id"]});
+    ok( $link, 'the transaction has a permalink' );
+    return $link;
+}
+
+# get_warnings drains the server's warnings, which also keeps these out of the
+# end-of-test warnings check
+sub logged_drop {
+    my $agent = shift;
+    my $arg   = shift;
+
+    my @warnings = $agent->get_warnings;
+    ok( scalar grep { /^Ignoring $arg that is not an internal path/ } @warnings,
+        "the renderer logged that it discarded $arg" );
+    ok( !scalar grep { /uninitialized value/ } @warnings,
+        "and rendered the page without $arg instead of warning about it" );
+}
+
+sub no_probe {
+    my $agent = shift;
+    my $what  = shift;
+
+    ok( !$agent->dom->at('[data-rtprobe]'), "$what injects no attribute or element" );
+    ok( !$agent->dom->at('[href^="javascript:"], [src^="javascript:"]'),
+        "$what leaves no javascript: URL in the page" );
 }
 
 done_testing;

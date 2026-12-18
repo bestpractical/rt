@@ -1105,4 +1105,194 @@ my $json = JSON->new->utf8;
         if $data;
 }
 
+# The tests above granted rights globally, which would reach the Secret queue below.
+$user->PrincipalObj->RevokeRight( Right => $_ ) for qw(
+    CreateTicket ShowTicket SeeQueue ModifyTicket
+    OwnTicket ReplyToTicket CommentOnTicket ShowTicketComments
+);
+
+my $general = RT::Queue->new( RT->SystemUser );
+$general->Load('General');
+
+RT::Test->add_rights(
+    {   Principal => $user,
+        Right     => [qw(SeeQueue CreateTicket ShowTicket ModifyTicket)],
+        Object    => $general,
+    },
+);
+
+my $secret = RT::Queue->new( RT->SystemUser );
+my ( $secret_id, $secret_msg ) = $secret->Create( Name => 'Secret' );
+ok( $secret_id, "Created Secret queue: $secret_msg" );
+
+my $hidden = RT::Ticket->new( RT->SystemUser );
+my ( $hidden_id, undef, $hidden_msg ) = $hidden->Create(
+    Queue   => $secret->Id,
+    Subject => 'Confidential incident',
+);
+ok( $hidden_id, "Created hidden ticket #$hidden_id: $hidden_msg" );
+
+RT::Principal->InvalidateACLCache();
+{
+    my $as_user = RT::Ticket->new( RT::CurrentUser->new($user) );
+    $as_user->Load($hidden_id);
+    ok( !$as_user->CurrentUserHasRight('ShowTicket'),
+        'The hidden ticket cannot be read' );
+    ok( !$as_user->CurrentUserHasRight('ModifyTicket'),
+        'The hidden ticket cannot be modified' );
+}
+
+diag "EffectiveId cannot be set on create";
+{
+    my $before = do {
+        my $t = RT::Ticket->new( RT->SystemUser );
+        $t->Load($hidden_id);
+        $t->Transactions->Count;
+    };
+
+    # Had EffectiveId stuck, RT::Tickets would skip the new ticket and Load would resolve to the
+    # hidden one, so find it by id.
+    my $max_id = $RT::Handle->dbh->selectrow_array('SELECT MAX(id) FROM Tickets') || 0;
+
+    my $res = $mech->post_json(
+        "$rest_base_path/ticket",
+        {   Queue       => 'General',
+            Subject     => 'Ticket with an EffectiveId',
+            Content     => 'CONTENT-MARKER',
+            EffectiveId => $hidden_id,
+            Attachments => [
+                {   FileName    => 'attachment.txt',
+                    FileType    => 'text/plain',
+                    FileContent => encode_base64('ATTACHMENT-MARKER'),
+                },
+            ],
+        },
+        'Authorization' => $auth,
+    );
+    is( $res->code, 201, 'Ticket created' );
+    isnt( $mech->json_response->{id}, $hidden_id,
+        'Response does not report the hidden ticket as the created one' );
+
+    my $new = RT::Ticket->new( RT->SystemUser );
+    $new->LoadById( $max_id + 1 );
+    is( $new->Subject, 'Ticket with an EffectiveId',
+        'Loaded the ticket the request inserted' );
+    is( $new->__Value('EffectiveId'), $new->id,
+        'New ticket points at itself, not at the hidden ticket' );
+
+    my $target = RT::Ticket->new( RT->SystemUser );
+    $target->Load($hidden_id);
+    is( $target->Transactions->Count, $before,
+        'Hidden ticket gained no transactions' );
+
+    my $txns   = $target->Transactions;
+    my $marked = 0;
+    while ( my $txn = $txns->Next ) {
+        my $attachments = $txn->Attachments;
+        while ( my $attachment = $attachments->Next ) {
+            my $content = $attachment->Content // '';
+            $marked++ if $content =~ /CONTENT-MARKER|ATTACHMENT-MARKER/;
+            $marked++ if ( $attachment->Filename // '' ) eq 'attachment.txt';
+        }
+    }
+    is( $marked, 0, 'No content or attachments reached the hidden ticket' );
+}
+
+diag "EffectiveId cannot be set on update";
+{
+    my $ticket = RT::Ticket->new( RT->SystemUser );
+    my ($ticket_id) = $ticket->Create( Queue => $general->Id, Subject => 'Ordinary ticket' );
+
+    my $res = $mech->put_json(
+        "$rest_base_path/ticket/$ticket_id",
+        { EffectiveId => $hidden_id },
+        'Authorization' => $auth,
+    );
+    is( $res->code, 200, 'Update accepted' );
+
+    my $check = RT::Ticket->new( RT->SystemUser );
+    $check->LoadById($ticket_id);
+    is( $check->__Value('EffectiveId'), $ticket_id,
+        'Ticket still points at itself after the update' );
+}
+
+diag "Creator and Created cannot be set on create";
+{
+    my $res = $mech->post_json(
+        "$rest_base_path/ticket",
+        {   Queue   => 'General',
+            Subject => 'Ticket with a Creator',
+            Content => 'Attributed to someone else',
+            Creator => RT->SystemUser->Id,
+            Created => '2000-01-01 00:00:00',
+        },
+        'Authorization' => $auth,
+    );
+    is( $res->code, 201, 'Ticket created' );
+
+    my $new = RT::Ticket->new( RT->SystemUser );
+    $new->Load( $mech->json_response->{id} );
+    is( $new->Creator, $user->Id, 'Creator is the requesting user' );
+    isnt( substr( $new->Created, 0, 4 ), '2000', 'Created is the current time' );
+}
+
+diag "IsMerged cannot be set on update";
+{
+    my $ticket = RT::Ticket->new( RT->SystemUser );
+    my ($ticket_id) = $ticket->Create( Queue => $general->Id, Subject => 'Findable ticket' );
+
+    my $visible = sub {
+        my $tickets = RT::Tickets->new( RT->SystemUser );
+        $tickets->FromSQL("id = $ticket_id");
+        return $tickets->Count;
+    };
+    is( $visible->(), 1, 'Ticket is findable before the update' );
+
+    my $res = $mech->put_json(
+        "$rest_base_path/ticket/$ticket_id",
+        { IsMerged => 1 },
+        'Authorization' => $auth,
+    );
+    is( $res->code, 200, 'Update accepted' );
+
+    my $check = RT::Ticket->new( RT->SystemUser );
+    $check->LoadById($ticket_id);
+    is( $check->__Value('IsMerged'), undef, 'IsMerged still unset' );
+    is( $visible->(), 1, 'Ticket is still findable after the update' );
+}
+
+diag "Type is settable on create and unchangeable afterwards";
+{
+    # Type stays settable on create because that is how REST2 clients make reminders.
+    my $res = $mech->post_json(
+        "$rest_base_path/ticket",
+        {   Queue   => 'General',
+            Subject => 'A reminder',
+            Type    => 'reminder',
+        },
+        'Authorization' => $auth,
+    );
+    is( $res->code, 201, 'Ticket created' );
+
+    my $reminder = RT::Ticket->new( RT->SystemUser );
+    $reminder->LoadById( $mech->json_response->{id} );
+    is( $reminder->__Value('Type'), 'reminder', 'Created ticket is a reminder' );
+
+    my $ticket = RT::Ticket->new( RT->SystemUser );
+    my ($ticket_id) = $ticket->Create( Queue => $general->Id, Subject => 'Findable by type' );
+    $mech->put_json(
+        "$rest_base_path/ticket/$ticket_id",
+        { Type => 'approval' },
+        'Authorization' => $auth,
+    );
+
+    my $check = RT::Ticket->new( RT->SystemUser );
+    $check->LoadById($ticket_id);
+    is( $check->__Value('Type'), 'ticket', 'Existing ticket Type unchanged' );
+
+    my $tickets = RT::Tickets->new( RT->SystemUser );
+    $tickets->FromSQL("id = $ticket_id");
+    is( $tickets->Count, 1, 'Ticket is still findable' );
+}
+
 done_testing;

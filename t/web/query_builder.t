@@ -643,4 +643,53 @@ diag "test null values";
     $agent->text_contains( 'CF.{foo} IS NOT NULL', q["!= 'NULL'" is converted to "IS NOT NULL"] );
 }
 
+diag 'Custom field names and values in the ticket query builder are escaped';
+{
+    my $xss = RT::Test->xss_payload;
+
+    my $cf = RT::CustomField->new( RT->SystemUser );
+    my ( $ok, $msg ) = $cf->Create(
+        Name       => "Ticket CF $xss",
+        Type       => 'Freeform',
+        MaxValues  => 1,
+        LookupType => RT::Ticket->CustomFieldLookupType,
+    );
+    ok( $ok, "created a ticket custom field with markup in its name: $msg" );
+    ( $ok, $msg ) = $cf->AddToObject(RT::Queue->new( RT->SystemUser ));
+    ok( $ok, "applied the custom field globally: $msg" );
+
+    $agent->get_ok( $url . 'Search/Build.html?NewQuery=1' );
+    $agent->no_injected_markup_ok('ticket query builder');
+
+    my ($label) = grep { $_->all_text =~ /^\s*Ticket CF / } $agent->dom->find('div.form-row.hidden div.label')->each;
+    ok( $label, 'query builder renders a condition row for the custom field' );
+    $agent->dom_text_is( $label, $cf->Name, 'custom field name is rendered as text' );
+
+    my $option = 'select[name="SelectCustomFieldField"] option[value^="CF.{Ticket CF"]';
+    ok( $agent->dom->at($option), 'query builder renders the custom field in the field select' );
+    $agent->dom_attr_is( $option, 'value', 'CF.{' . $cf->Name . '}', 'custom field option value is a single attribute' );
+    $agent->dom_text_is( $option, $cf->Name, 'custom field option label is rendered as text' );
+
+    my $autocomplete_cf = RT::CustomField->new( RT->SystemUser );
+    ( $ok, $msg ) = $autocomplete_cf->Create(
+        Name       => 'Autocomplete CF',
+        Type       => 'Autocomplete',
+        MaxValues  => 1,
+        LookupType => RT::Ticket->CustomFieldLookupType,
+    );
+    ok( $ok, "created an autocomplete custom field: $msg" );
+    ( $ok, $msg ) = $autocomplete_cf->AddToObject( RT::Queue->new( RT->SystemUser ) );
+    ok( $ok, "applied the custom field globally: $msg" );
+    ( $ok, $msg ) = $autocomplete_cf->AddValue(
+        Name        => q{Value</script><img src=x onerror=alert('} . RT::Test->xss_marker . q{')>},
+        Description => q{Description</script>},
+    );
+    ok( $ok, "added a custom field value with markup in its name: $msg" );
+
+    $agent->get_ok( $url . 'Search/Build.html?NewQuery=1' );
+    $agent->no_injected_markup_ok( 'query builder autocomplete source', CheckContent => 0 );
+    ok( $agent->content !~ m{</script><img}, 'custom field value does not close the script element' );
+    ok( $agent->content =~ m{<\\/script>},   'custom field value is escaped for JavaScript' );
+}
+
 done_testing;

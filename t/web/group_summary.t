@@ -2,6 +2,7 @@ use strict;
 use warnings;
 
 use RT::Test tests => undef;
+use URI::Escape;
 
 my ( $baseurl, $m ) = RT::Test->started_ok;
 ok $m->login, 'logged in as root';
@@ -44,6 +45,44 @@ diag( 'Group Summary access and ticket creation' );
 
     $m->get( "/Group/Summary.html?id=$group_id" );
     $m->content_contains( $subject, 'Group Cc ticket was found on Group Summary page' );
+}
+
+diag( 'Markup in the group names of the group summary links' );
+{
+    my $payload = RT::Test->xss_payload;
+
+    my $group = RT::Group->new( RT->SystemUser );
+    my ( $ok, $msg ) = $group->CreateUserDefinedGroup( Name => $payload );
+    ok( $ok, "created a group named with markup: $msg" );
+
+    my $plain = RT::Group->new( RT->SystemUser );
+    ( $ok, $msg ) = $plain->CreateUserDefinedGroup( Name => 'Plain & Simple' );
+    ok( $ok, "created a group named with an ampersand: $msg" );
+
+    my $ticket = RT::Test->create_ticket( Queue => 'General', Subject => 'group watcher markup' );
+    ok( $ticket->id, 'created ticket #' . $ticket->id );
+
+    ( $ok, $msg ) = $ticket->AddWatcher( Type => 'Cc', PrincipalId => $group->PrincipalId );
+    ok( $ok, "added the group with markup as Cc: $msg" );
+
+    ( $ok, $msg ) = $ticket->AddWatcher( Type => 'AdminCc', PrincipalId => $plain->PrincipalId );
+    ok( $ok, "added the plain group as AdminCc: $msg" );
+
+    my $href = RT->Config->Get('WebPath') . '/Group/Summary.html?id=' . $group->id;
+
+    diag( 'ticket people panel' );
+    $m->get_ok( '/Ticket/Display.html?id=' . $ticket->id );
+    $m->no_injected_markup_ok('ticket people panel');
+    $m->dom_text_is( qq{a[href="$href"]}, "Group: $payload", 'group name is rendered as text in its summary link' );
+    like( $m->content, qr/Group: Plain &#38; Simple/, 'plain group name is escaped once' );
+    unlike( $m->content, qr/Group: Plain &#38;#38; Simple/, 'plain group name is not double escaped' );
+
+    diag( 'search result columns' );
+    $m->get_ok( '/Search/Results.html?Query=id%3D' . $ticket->id . '&Format='
+            . uri_escape(q{'id','Subject','Requestors','Cc','AdminCc'}) );
+    $m->no_injected_markup_ok('search result columns');
+    $m->dom_text_is( qq{a[href="$href"]}, "Group: $payload", 'group name is rendered as text in its summary link' );
+    like( $m->content, qr/Group: Plain &#38; Simple/, 'plain group name is escaped once' );
 }
 
 ok( $m->logout(), 'Logged out' );

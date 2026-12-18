@@ -4,6 +4,7 @@ use warnings;
 use RT::Test tests => undef;
 my ( $url, $m ) = RT::Test->started_ok;
 use RT::Attribute;
+use URI::Escape 'uri_escape_utf8';
 
 my $search = RT::Attribute->new(RT->SystemUser);
 my $ticket = RT::Ticket->new(RT->SystemUser);
@@ -289,6 +290,119 @@ diag 'testing asset saved searches';
     my $search = RT::SavedSearch->new($currentuser);
     $search->Load( $privacy, $search_id );
     is( $search->Name, 'asset chart 1', 'loaded search' );
+}
+
+diag 'Names and values in chart tables are escaped';
+{
+    my $xss = RT::Test->xss_payload;
+
+    my $chart_queue = RT::Test->load_or_create_queue( Name => 'Chart escaping' );
+    ok( $chart_queue->id, 'created a queue' );
+
+    my $cf = RT::CustomField->new( RT->SystemUser );
+    my ( $ok, $msg ) = $cf->Create(
+        Name       => "Ticket CF $xss",
+        Type       => 'Freeform',
+        MaxValues  => 1,
+        LookupType => RT::Ticket->CustomFieldLookupType,
+    );
+    ok( $ok, "created a ticket custom field with markup in its name: $msg" );
+    ( $ok, $msg ) = $cf->AddToObject($chart_queue);
+    ok( $ok, "applied the custom field to the queue: $msg" );
+
+    my $role = RT::CustomRole->new( RT->SystemUser );
+    ( $ok, $msg ) = $role->Create( Name => "Role $xss", MaxValues => 1 );
+    ok( $ok, "created a custom role with markup in its name: $msg" );
+    ( $ok, $msg ) = $role->AddToObject( $chart_queue->id );
+    ok( $ok, "applied the custom role to the queue: $msg" );
+
+    my $chart_ticket = RT::Test->create_ticket(
+        Queue                    => $chart_queue->id,
+        Subject                  => 'Escaping of generated labels',
+        'CustomField-' . $cf->id => "Value $xss",
+    );
+    ok( $chart_ticket->id, 'created a ticket' );
+
+    my $chart_url = sub {
+        my $group_by = shift;
+        my $query    = shift || 'Queue = "Chart escaping"';
+        return
+              $url
+            . '/Search/Chart.html?ChartStyle=table&Query='
+            . uri_escape_utf8($query)
+            . '&GroupBy='
+            . uri_escape_utf8($group_by);
+    };
+    my $chart_text = sub {
+        my $chart = $m->dom->at('table.chart');
+        return $chart ? $chart->all_text : '';
+    };
+
+    $m->get_ok( $chart_url->( 'CF.{' . $cf->id . '}' ) );
+    $m->no_injected_markup_ok('chart grouped by a custom field');
+    ok( $m->dom->at('table.chart'), 'chart table is rendered' );
+    like( $chart_text->(), qr/\Q@{[ $cf->Name ]}\E/, 'custom field name is rendered as text in the chart header' );
+    like( $chart_text->(), qr/\QValue $xss\E/,     'custom field value is rendered as text in the chart body' );
+    ok( $m->dom->at('table.chart a[href*="Search/Results.html"]'), 'chart table still links to search results' );
+
+    # Without ChartStyle the JS chart carries the raw values as JavaScript strings, so the payload
+    # may appear as written but must not close the script element.
+    $m->get_ok( $url
+            . '/Search/Chart.html?Query='
+            . uri_escape_utf8('Queue = "Chart escaping"')
+            . '&GroupBy='
+            . uri_escape_utf8( 'CF.{' . $cf->id . '}' ) );
+    $m->no_injected_markup_ok( 'default chart style', CheckContent => 0 );
+    ok( $m->content !~ m{</script><img}, 'the value does not close the script element of the JS chart' );
+    like( $chart_text->(), qr/\QValue $xss\E/, 'chart table still renders the value as text' );
+
+    $m->get_ok( $chart_url->( 'CustomRole.{' . $role->id . '}.Name' ) );
+    $m->no_injected_markup_ok('chart grouped by a custom role');
+    ok( $m->dom->at('table.chart'), 'chart table is rendered' );
+    like( $chart_text->(), qr/\Q@{[ $role->Name ]}\E/, 'custom role name is rendered as text in the chart header' );
+
+    my $user = RT::User->new( RT->SystemUser );
+    ( $ok, $msg ) = $user->Create(
+        Name         => "User $xss",
+        EmailAddress => 'escaping@example.com',
+        Privileged   => 1,
+    );
+    ok( $ok, "created a user with markup in the name: $msg" );
+    ( $ok, $msg ) = $chart_ticket->AddWatcher( Type => $role->GroupType, PrincipalId => $user->PrincipalId );
+    ok( $ok, "added the user to the custom role: $msg" );
+
+    $m->get_ok( $chart_url->( 'CustomRole.{' . $role->id . '}.Name' ) );
+    $m->no_injected_markup_ok('chart grouped by a custom role holder');
+    like( $chart_text->(), qr/\Q@{[ $user->Name ]}\E/, 'user name is rendered as text in the chart body' );
+
+    my $queue_payload = RT::Test->load_or_create_queue( Name => "Queue $xss" );
+    ok( $queue_payload->id, 'created a queue with markup in its name' );
+    my $other_ticket = RT::Test->create_ticket(
+        Queue   => $queue_payload->id,
+        Subject => 'Escaping of generated labels',
+    );
+    ok( $other_ticket->id, 'created a ticket in it' );
+
+    $m->get_ok( $chart_url->( 'Queue', 'id > 0' ) );
+    $m->no_injected_markup_ok('chart grouped by queue');
+    ok( $m->dom->at('table.chart'), 'chart table is rendered' );
+    like( $chart_text->(), qr/\Q@{[ $queue_payload->Name ]}\E/, 'queue name is rendered as text in the chart body' );
+
+    my $catalog = RT::Catalog->new( RT->SystemUser );
+    ( $ok, $msg ) = $catalog->Create( Name => "Catalog $xss" );
+    ok( $ok, "created a catalog with markup in its name: $msg" );
+
+    my $asset = RT::Asset->new( RT->SystemUser );
+    ( $ok, $msg ) = $asset->Create( Catalog => $catalog->id, Name => 'Escaping of generated labels' );
+    ok( $ok, "created an asset in it: $msg" );
+
+    $m->get_ok( $url
+            . '/Search/Chart.html?ChartStyle=table&Class=RT::Assets&Query='
+            . uri_escape_utf8('id > 0')
+            . '&GroupBy=Catalog' );
+    $m->no_injected_markup_ok('asset chart grouped by catalog');
+    ok( $m->dom->at('table.chart'), 'chart table is rendered' );
+    like( $chart_text->(), qr/\Q@{[ $catalog->Name ]}\E/, 'catalog name is rendered as text in the chart body' );
 }
 
 done_testing;

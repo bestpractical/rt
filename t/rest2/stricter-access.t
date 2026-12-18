@@ -225,6 +225,7 @@ push @tests, sub {
     sub {
         RT::Test->stop_server;
         RT->Config->Set( HideTimeFieldsFromUnprivilegedUsers => 1 );
+        RT->Config->Set( DisplayTotalTimeWorked              => 1 );
         RT::Test->started_ok;
     },
     {
@@ -240,8 +241,81 @@ push @tests, sub {
                 ok( !exists $get->{TimeWorked},    'TimeWorked is not returned' );
                 ok( !exists $get->{TimeLeft},      'TimeLeft is not returned' );
                 ok( !exists $get->{TimeEstimated}, 'TimeEstimated is not returned' );
+                is( $get->{TotalTimeWorked}, 0, 'TotalTimeWorked is reported as zero' );
             },
         },
+    },
+    sub {
+        my $ticket = RT::Ticket->new( RT->SystemUser );
+        $ticket->Load(1);
+        ok( $ticket->SetTimeWorked(45), 'recorded more time worked' );
+
+        my $other = RT::Test->create_ticket(
+            Queue      => 'General',
+            Subject    => 'second',
+            TimeWorked => 5,
+        );
+
+        my $res = $mech->get(
+            "$rest_base_path/ticket/1/history?fields=Type,Field,OldValue,NewValue,TimeTaken",
+            'Authorization' => $auth
+        );
+        is( $res->code, 200, 'fetched the history' );
+        my $json = $mech->json_response;
+        is( scalar @{ $json->{items} }, 1, 'the time change transaction is not in the history' );
+        is( $json->{items}[0]{Type}, 'Create', 'only the create transaction is listed' );
+        ok( !exists $json->{items}[0]{TimeTaken}, 'TimeTaken is not returned' );
+
+        $res = $mech->get(
+            "$rest_base_path/tickets?query=id=1&fields=TimeWorked,TimeEstimated,TimeLeft",
+            'Authorization' => $auth
+        );
+        is( $res->code, 200, 'searched for tickets' );
+        $json = $mech->json_response;
+        is( scalar @{ $json->{items} }, 1, 'found the ticket' );
+        ok( !exists $json->{items}[0]{$_}, "$_ is not returned for a selected field" )
+            for qw(TimeWorked TimeEstimated TimeLeft);
+
+        my $txns = $ticket->Transactions;
+        $txns->Limit( FIELD => 'Field', VALUE => 'TimeWorked' );
+        my $txn = $txns->First;
+        ok( $txn->id, 'found the time change transaction as a privileged search' );
+
+        $res = $mech->get( "$rest_base_path/transaction/" . $txn->id, 'Authorization' => $auth );
+        is( $res->code, 403, 'the transaction itself is not readable' );
+
+        my $search = sub {
+            my $url = URI->new("$rest_base_path/transactions");
+            $url->query_form(@_);
+            my $res = $mech->get( "$url", 'Authorization' => $auth );
+            is( $res->code, 200, 'searched for transactions' );
+            return $mech->json_response->{items};
+        };
+
+        my $query = "ObjectType = 'RT::Ticket' AND ObjectId = 1";
+        my $items = $search->( query => $query, fields => 'Type,Field,OldValue,NewValue,TimeTaken' );
+        is_deeply( [ map { $_->{Type} } @$items ], ['Create'], 'only the create transaction is listed' );
+        ok( !exists $items->[0]{TimeTaken}, 'TimeTaken is not returned' );
+
+        for my $predicate ( 'TimeTaken < 20', 'TicketTimeWorked < 20' ) {
+            $items = $search->( query => "$query AND $predicate" );
+            is_deeply( [ map { $_->{id} } @$items ], [ $ticket->Transactions->First->id ],
+                "'$predicate' does not narrow the result set" );
+        }
+
+        # both create transactions are visible and carry a different TimeTaken, so
+        # the two directions would differ if the column reached the sort
+        my %order;
+        for my $direction (qw(ASC DESC)) {
+            $items = $search->(
+                query   => "ObjectType = 'RT::Ticket' AND ( ObjectId = 1 OR ObjectId = " . $other->id . ' )',
+                orderby => 'TimeTaken',
+                order   => $direction,
+            );
+            $order{$direction} = [ map { $_->{id} } @$items ];
+        }
+        is( scalar @{ $order{ASC} }, 2, 'both create transactions are in the result' );
+        is_deeply( $order{ASC}, $order{DESC}, 'sorting transactions on TimeTaken has no effect' );
     };
 
 for my $test (@tests) {

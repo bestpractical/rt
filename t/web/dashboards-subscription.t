@@ -1,6 +1,7 @@
 use strict;
 use warnings;
 
+use URI;
 use RT::Test tests => undef;
 my ($baseurl, $m) = RT::Test->started_ok;
 
@@ -140,5 +141,16 @@ $m->content_contains('customers test group removed from dashboard subscription r
 # Make sure customers group is no longer listed as a recipient
 $m->follow_link_ok({ id => 'page-subscription' });
 $m->content_lacks('customers test group');
+
+my $xss_uri = URI->new($url . "Dashboards/Subscription.html");
+$xss_uri->query_form(id => $id, SendTestEmailToFirst => RT::Test->xss_payload);
+$m->get_ok($xss_uri);
+$m->no_injected_markup_ok('malicious SendTestEmailToFirst value is not reflected as markup');
+$m->dom_attr_is('input[name="SendTestEmailToFirst"]', 'value', 1, 'non-numeric SendTestEmailToFirst falls back to the safe default of 1');
+
+my $valid_uri = URI->new($url . "Dashboards/Subscription.html");
+$valid_uri->query_form(id => $id, SendTestEmailToFirst => 2);
+$m->get_ok($valid_uri);
+$m->dom_attr_is('input[name="SendTestEmailToFirst"]', 'value', 2, 'valid numeric SendTestEmailToFirst renders as given');
 
 done_testing;

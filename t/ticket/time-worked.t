@@ -1,7 +1,7 @@
 use strict;
 use warnings;
 
-use RT::Test tests => 27;
+use RT::Test tests => undef;
 
 my $queue = RT::Test->load_or_create_queue( Name => 'General' );
 ok $queue && $queue->id, "loaded or created a queue";
@@ -70,6 +70,80 @@ note 'on Merge';
     is $ticket->TimeWorked, 20, 'correct value';
 }
 
+RT->Config->Set( HideTimeFieldsFromUnprivilegedUsers => 1 );
+
+my $unpriv = RT::Test->load_or_create_user( Name => 'unpriv', Privileged => 0 );
+ok( !$unpriv->Privileged, 'test user is unprivileged' );
+
+ok( RT::Test->add_rights( { Principal => 'Requestor', Right => [qw(ShowTicket SeeQueue)], Object => $queue } ),
+    'granted rights to the Requestor role' );
+
+my $ticket = RT::Test->create_ticket(
+    Queue         => $queue->id,
+    Requestor     => 'unpriv',
+    TimeWorked    => 30,
+    TimeEstimated => 100,
+    TimeLeft      => 70,
+);
+ok( $ticket->SetTimeWorked(45), 'recorded more time worked' );
+
+diag 'the system user sees complete data';
+{
+    my $sys = RT::Ticket->new( RT->SystemUser );
+    $sys->Load( $ticket->id );
+    ok( $sys->CurrentUserCanSeeTime, 'the system user can see time fields' );
+
+    my %store = $sys->Serialize;
+    is( $store{TimeWorked},    45,  'TimeWorked survives serialization' );
+    is( $store{TimeEstimated}, 100, 'TimeEstimated survives serialization' );
+    is( $store{TimeLeft},      70,  'TimeLeft survives serialization' );
+
+    my $txns = RT::Transactions->new( RT->SystemUser );
+    $txns->Limit( FIELD => 'ObjectId', VALUE => $ticket->id );
+    $txns->Limit( FIELD => 'ObjectType', VALUE => 'RT::Ticket' );
+    $txns->Limit( FIELD => 'Field', VALUE => 'TimeWorked' );
+    my $txn = $txns->First;
+    ok( $txn && $txn->id, 'the time change transaction is visible to the system user' );
+    is( $txn->NewValue, 45, 'and carries its values' );
+}
+
+diag 'time fields are hidden from the unprivileged user, including in Serialize';
+{
+    my $current_user = RT::CurrentUser->new;
+    $current_user->Load( $unpriv->id );
+
+    my $as_unpriv = RT::Ticket->new($current_user);
+    $as_unpriv->Load( $ticket->id );
+    ok( !$as_unpriv->CurrentUserCanSeeTime, 'the unprivileged user may not see time fields' );
+
+    is( $as_unpriv->TimeWorked,      undef, 'the accessor hides time worked' );
+    is( $as_unpriv->TimeWorkedAsString, '', 'and renders as empty' );
+    is( $as_unpriv->TotalTimeWorked, 0,     'total time worked is zero rather than a partial sum' );
+    is_deeply( $as_unpriv->TimeWorkedPerUser,      {}, 'no per user time, which would name the workers' );
+    is_deeply( $as_unpriv->TotalTimeWorkedPerUser, {}, 'nor per user time across children' );
+
+    my %store = $as_unpriv->Serialize;
+    ok( !exists $store{$_}, "$_ is not serialized" ) for qw(TimeWorked TimeEstimated TimeLeft);
+
+    my $txns = $ticket->Transactions;
+    $txns->Limit( FIELD => 'Field', VALUE => 'TimeWorked' );
+    ok( $txns->First->id, 'found the time change transaction as a privileged search' );
+
+    my $txn = RT::Transaction->new($current_user);
+    $txn->Load( $txns->First->id );
+    ok( !$txn->CurrentUserCanSee, 'the time change transaction is not visible at all' );
+    is( $txn->NewValue,  undef, 'so the accessor hides the new value' );
+    is( $txn->TimeTaken, undef, 'and the time taken' );
+
+    %store = $txn->Serialize;
+    ok( !exists $store{TimeTaken}, 'TimeTaken is not serialized' );
+
+    $txn = RT::Transaction->new($current_user);
+    $txn->Load( $ticket->Transactions->First->id );
+    ok( $txn->CurrentUserCanSee, 'the create transaction is visible' );
+    is( $txn->TimeTaken, undef, 'but its time taken is hidden' );
+}
+
 sub dump_txns {
     my $ticket = shift;
     my $txns = $ticket->Transactions;
@@ -78,3 +152,4 @@ sub dump_txns {
     }
 }
 
+done_testing;

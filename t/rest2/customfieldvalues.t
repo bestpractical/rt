@@ -229,4 +229,80 @@ $user->PrincipalObj->GrantRight(Right => 'SeeCustomField');
     is($select_cf_values->[-1]->Name, 'Third and Last but NOT Least Value');
 }
 
+{
+    my $other_cf = RT::CustomField->new( RT->SystemUser );
+    $other_cf->Create( Name => 'Other CF', Type => 'Select', MaxValues => 1 );
+
+    my $as_user = RT::CustomField->new( RT::CurrentUser->new($user) );
+    $as_user->Load( $other_cf->id );
+    ok( !$as_user->CurrentUserHasRight('AdminCustomFieldValues'), 'Other CF values are not administrable' );
+
+    my $res = $mech->post_json(
+        "$rest_base_path/customfield/$select_cf_id/value",
+        { Name => 'Fifth Value' },
+        'Authorization' => $auth,
+    );
+    is( $res->code, 201, 'Value created' );
+
+    my $value_id = $mech->json_response->{id};
+
+    $res = $mech->put_json(
+        "$rest_base_path/customfield/$select_cf_id/value/$value_id",
+        { CustomField => $other_cf->id },
+        'Authorization' => $auth,
+    );
+    is( $res->code, 200, 'Update accepted' );
+
+    my $moved = RT::CustomFieldValue->new( RT->SystemUser );
+    $moved->Load($value_id);
+    is( $moved->CustomField,      $select_cf_id, 'Value still belongs to Select CF' );
+    is( $other_cf->Values->Count, 0,             'Other CF gained no values' );
+}
+
+{
+    # The global SeeCustomField granted above would make Other CF visible.
+    $user->PrincipalObj->RevokeRight( Right => 'SeeCustomField' );
+    $user->PrincipalObj->GrantRight( Right => 'SeeCustomField', Object => $select_cf );
+
+    my $other_cf = RT::CustomField->new( RT->SystemUser );
+    $other_cf->Create( Name => 'Other CF', Type => 'Select', MaxValues => 1 );
+    my ($other_value_id) = $other_cf->AddValue(
+        Name        => 'Other Value',
+        Description => 'Other Description',
+        Category    => 'Other Category',
+    );
+
+    my $as_user = RT::CustomField->new( RT::CurrentUser->new($user) );
+    $as_user->Load( $other_cf->id );
+    ok( !$as_user->CurrentUserHasRight('SeeCustomField'),         'Other CF is not visible' );
+    ok( !$as_user->CurrentUserHasRight('AdminCustomFieldValues'), 'Other CF values are not administrable' );
+
+    my $res
+        = $mech->get( "$rest_base_path/customfield/$select_cf_id/value/$other_value_id", 'Authorization' => $auth, );
+    is( $res->code, 404, 'GET of another custom field\'s value' );
+    unlike( $res->content, qr/Other Value|Other Description|Other Category/, 'Response carries no part of the value' );
+
+    $res = $mech->put_json(
+        "$rest_base_path/customfield/$select_cf_id/value/$other_value_id",
+        { Name => 'Renamed Value' },
+        'Authorization' => $auth,
+    );
+    is( $res->code, 404, 'PUT of another custom field\'s value' );
+
+    $res
+        = $mech->delete( "$rest_base_path/customfield/$select_cf_id/value/$other_value_id", 'Authorization' => $auth, );
+    is( $res->code, 404, 'DELETE of another custom field\'s value' );
+
+    my $other_cf_values = $other_cf->Values->ItemsArrayRef;
+    is( scalar(@$other_cf_values),   1,             'Other CF keeps its value' );
+    is( $other_cf_values->[0]->Name, 'Other Value', 'Value keeps its name' );
+
+    # SuperUser passes the rights check on any custom field, including one that does not load.
+    $user->PrincipalObj->GrantRight( Right => 'SuperUser' );
+    RT::Principal->InvalidateACLCache();
+
+    $res = $mech->get( "$rest_base_path/customfield/99999/value/$other_value_id", 'Authorization' => $auth, );
+    is( $res->code, 404, 'GET under a custom field that does not load' );
+}
+
 done_testing;

@@ -4,6 +4,7 @@ use warnings;
 use RT::Test::Crypt SMIME=>1, tests => undef;
 my $test = 'RT::Test::Crypt';
 
+use File::Spec;
 use IPC::Run3 'run3';
 use String::ShellQuote 'shell_quote';
 use RT::Tickets;
@@ -130,6 +131,50 @@ warning_like {
     is($status->{Operation}, "Verify", "Found the Verify operation");
     is($status->{Status}, "DONE", "Verify was a success");
     is($status->{Trust}, "UNKNOWN", "Noted the no trust level");
+}
+
+my $openssl = RT->Config->Get('SMIME')->{'OpenSSL'};
+
+my $certs = File::Spec->catdir( RT::Test->temp_directory, 'certs' );
+mkdir $certs or die "Could not create $certs: $!";
+
+diag 'A certificate whose subject has neither CN nor emailAddress is rejected';
+{
+    my $cert = File::Spec->catfile( $certs, 'no-identity.crt' );
+    my $key  = File::Spec->catfile( $certs, 'no-identity.key' );
+
+    my ( $out, $err );
+    run3(
+        [   $openssl, qw(req -x509 -nodes -days 36500 -newkey rsa:2048),
+            -keyout => $key,
+            -out    => $cert,
+            -subj   => '/C=AU/ST=Some-State/O=Self Signed Widgits Pty Ltd',
+        ],
+        \undef, \$out, \$err,
+    );
+    is( $?, 0, 'generated the certificate' ) or diag $err;
+
+    my $signed;
+    run3(
+        [ $openssl, qw(smime -sign), -signer => $cert, -inkey => $key ],
+        \"Content-type: text/plain\n\nThis is the body",
+        \$signed, \$err,
+    );
+    is( $?, 0, 'signed a message with the certificate' ) or diag $err;
+
+    # $send_mail sends $buf
+    $buf = "Subject: Signed email\nFrom: root\@example.com\n" . $signed;
+
+    warning_like {
+        my ( $msg, $status ) = $send_mail->();
+
+        is( $msg->GetHeader('X-RT-Incoming-Signature'), undef, 'message was not marked as signed' );
+
+        is( $status->{Operation}, 'Verify', 'found the Verify operation' );
+        is( $status->{Status},    'BAD',    'Verify was a failure' );
+        is( $status->{Trust},     'NONE',   'noted the no trust level' );
+        like( $status->{Message}, qr/not trusted/, 'reported the untrusted CA' );
+    } qr/Failure during SMIME verify: The signing CA was not trusted/;
 }
 
 done_testing;

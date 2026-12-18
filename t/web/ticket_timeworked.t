@@ -1,6 +1,9 @@
 use strict;
 use warnings;
-use RT::Test tests => undef, config => 'Set($DisplayTotalTimeWorked, 1);';
+use RT::Test tests => undef, config => <<'CONFIG';
+Set( $HideTimeFieldsFromUnprivilegedUsers, 1 );
+Set( $DisplayTotalTimeWorked, 1 );
+CONFIG
 
 my ( $baseurl, $m ) = RT::Test->started_ok;
 ok( $m->login, "Logged in" );
@@ -144,6 +147,103 @@ diag "checking child ticket 2 for expected timeworked data"; {
         qr{(?s)user_b:.+?value">1\.5 hours \(90 minutes\)},
         "found expected user_b TimeWorked in child ticket 2"
     );
+}
+
+my $hidden_queue = RT::Test->load_or_create_queue( Name => 'Hidden time' );
+
+my $unpriv = RT::Test->load_or_create_user(
+    Name       => 'unpriv',
+    Password   => 'password',
+    Privileged => 0,
+);
+ok( !$unpriv->Privileged, 'test user is unprivileged' );
+
+ok( RT::Test->add_rights(
+        {   Principal => 'Requestor',
+            Right     => [qw(ShowTicket SeeQueue ShowTicketComments)],
+            Object    => $hidden_queue,
+        }
+    ),
+    'granted rights to the Requestor role'
+);
+
+my $ticket = RT::Test->create_ticket(
+    Queue         => $hidden_queue->id,
+    Subject       => 'first',
+    Requestor     => 'unpriv',
+    TimeWorked    => 30,
+    TimeEstimated => 100,
+    TimeLeft      => 70,
+);
+ok( $ticket->SetTimeWorked(45), 'recorded more time worked' );
+
+my $other = RT::Test->create_ticket(
+    Queue      => $hidden_queue->id,
+    Subject    => 'second',
+    Requestor  => 'unpriv',
+    TimeWorked => 5,
+);
+
+diag 'unprivileged user, spreadsheet export of ticket time fields';
+{
+    ok( $m->login( 'unpriv', 'password', logout => 1 ), 'logged in as the unprivileged user' );
+
+    $m->get_ok( '/SelfService/Search/Results.tsv?Query=id=' . $ticket->id
+            . '&Format=id,TimeWorked,TimeEstimated,TimeLeft,TotalTimeWorked' );
+    my @rows = split /\n/, $m->content;
+    is( $rows[1], join( "\t", $ticket->id, '', '', '', '' ), 'time columns are empty' );
+}
+
+diag 'unprivileged user, searching and sorting on hidden fields';
+{
+    for my $query ( 'TimeWorked > 40', 'TimeWorked > 50', 'TimeWorked < 1' ) {
+        $m->get_ok( "/SelfService/Search/Results.tsv?Query=id>0 AND $query&Format=id" );
+        my @ids = ( split /\n/, $m->content )[ 1 .. 2 ];
+        is_deeply( \@ids, [ $ticket->id, $other->id ],
+            "'$query' does not narrow the result set" );
+    }
+
+    my %order;
+    for my $order (qw(ASC DESC)) {
+        $m->get_ok( "/SelfService/Search/Results.tsv?Query=id>0&OrderBy=TimeWorked&Order=$order&Format=id" );
+        $order{$order} = [ ( split /\n/, $m->content )[ 1 .. 2 ] ];
+    }
+    is_deeply( $order{ASC}, $order{DESC}, 'sorting on a hidden field has no effect' );
+}
+
+diag 'privileged users are unaffected';
+{
+    my $priv = RT::Test::Web->new;
+    ok( $priv->login( 'root', 'password' ), 'logged in as root' );
+
+    $priv->get_ok( '/Search/Results.tsv?Query=id=' . $ticket->id
+            . '&Format=id,TimeWorked,TimeEstimated,TimeLeft' );
+    my @rows = split /\n/, $priv->content;
+    is( $rows[1], join( "\t", $ticket->id, '45 minutes', '1.67 hours (100 minutes)', '1.17 hours (70 minutes)' ),
+        'time columns are exported in full' );
+
+    $priv->get_ok( "/Search/Results.tsv?Query=Queue = 'Hidden time' AND TimeWorked > 40&Format=id" );
+    my @ids = split /\n/, $priv->content;
+    shift @ids;
+    is_deeply( \@ids, [ $ticket->id ], 'searching on time worked still filters' );
+
+    $priv->get_ok( '/Search/Results.tsv?Class=RT::Transactions&ObjectType=RT::Ticket'
+            . '&Query=ObjectId=' . $ticket->id
+            . '&Format=id,Field,OldValue,NewValue,TimeTaken' );
+    $priv->content_contains( 'TimeWorked', 'the time change transaction is listed' );
+}
+
+diag 'reports and charts still render';
+{
+    my $priv = RT::Test::Web->new;
+    ok( $priv->login( 'root', 'password' ), 'logged in as root' );
+
+    $priv->get_ok( '/Search/Chart.html?Query=TimeWorked > 0&GroupBy=Status' );
+    $priv->content_unlike( qr{System error|An internal RT error}, 'a ticket chart can filter on a time field' );
+
+    $priv->get_ok( '/Search/Chart.html?Class=RT::Transactions&ObjectType=RT::Ticket'
+            . '&Query=TimeTaken > 0&GroupBy=Creator&ChartFunction=SUM(TimeTaken)' );
+    $priv->content_unlike( qr{System error|An internal RT error}, 'a transaction chart can total a time field' );
 }
 
 done_testing();

@@ -180,4 +180,64 @@ submit_advanced(
 );
 is( $m->status, 200, 'Failed mappings save renders inline instead of redirecting' );
 
+diag "Test request-supplied Config and Maps are rendered as text, not markup";
+
+my $payload = '</textarea><script>window.rt_lifecycle_advanced_xss=1</script><textarea>';
+
+my $advanced = URI->new_abs( '/Admin/Lifecycles/Advanced.html', $url );
+$advanced->query_form(
+    Name   => 'default',
+    Type   => 'ticket',
+    Config => $payload,
+    Maps   => $payload,
+);
+$m->get_ok($advanced);
+
+for my $name ( 'Config', 'Maps' ) {
+    my $textarea = $m->dom->at(qq{textarea[name="$name"]});
+    ok( $textarea, "found the $name textarea" );
+    is( $textarea->text, $payload, "$name textarea contains the submitted text verbatim" );
+}
+
+is( scalar $m->dom->find('script')->grep( sub { $_->text =~ /rt_lifecycle_advanced_xss/ } )->size,
+    0, 'payload did not produce a script element' );
+unlike( $m->content, qr{\Q$payload\E}, 'payload is not emitted as raw markup' );
+
+diag "Test request-supplied Config, Maps and Layout can not break out of the editor script";
+
+my $script_payload = '</script><script>window.rt_lifecycle_modify_xss=1</script>';
+
+for my $arg ( qw/Config Maps Layout/ ) {
+    my $modify = URI->new_abs( '/Admin/Lifecycles/Modify.html', $url );
+    $modify->query_form(
+        Name => 'default',
+        Type => 'ticket',
+        $arg => $script_payload,
+    );
+    $m->get_ok($modify);
+
+    is( scalar $m->dom->find('script')->grep( sub { $_->text =~ /rt_lifecycle_modify_xss/ } )->size,
+        0, "$arg payload did not produce a script element" );
+    unlike( $m->content, qr{\Q$script_payload\E}, "$arg payload is not emitted as raw markup" );
+
+    is( $m->dom->at('div.lifecycle-ui')->attr( 'data-' . lc $arg ),
+        $script_payload, "$arg payload is carried in its data attribute verbatim" );
+}
+
+diag "Test the editor still receives the real lifecycle configuration";
+
+my $modify = URI->new_abs( '/Admin/Lifecycles/Modify.html', $url );
+$modify->query_form( Name => 'default', Type => 'ticket' );
+$m->get_ok($modify);
+
+my $container = $m->dom->at('div.lifecycle-ui');
+ok( $container, 'found the lifecycle editor container' );
+
+ok( $container->attr('data-config'), 'data-config is set' );
+ok( defined $container->attr('data-maps'), 'data-maps is set' );
+
+my $editor_config = eval { JSON::from_json( $container->attr('data-config') ) } || {};
+is_deeply( $editor_config->{initial}, ['new'], 'data-config has the default lifecycle statuses' );
+ok( $editor_config->{transitions}, 'data-config has the default lifecycle transitions' );
+
 done_testing;

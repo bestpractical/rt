@@ -179,4 +179,31 @@ ok( !$m->find_link( text => 'RT_System' ), 'No user RT_System' );
 
 # TODO more /Admin/Users tests
 
+diag 'User custom field names in the user admin search form are escaped';
+{
+    my $xss = RT::Test->xss_payload;
+
+    my $user_cf = RT::CustomField->new( RT->SystemUser );
+    my ( $ok, $msg ) = $user_cf->Create(
+        Name       => "User CF $xss",
+        Type       => 'Freeform',
+        MaxValues  => 1,
+        LookupType => RT::User->CustomFieldLookupType,
+    );
+    ok( $ok, "created a user custom field with markup in its name: $msg" );
+    ( $ok, $msg ) = $user_cf->AddToObject( RT::User->new( RT->SystemUser ) );
+    ok( $ok, "applied the custom field globally: $msg" );
+
+    $m->get_ok( $url . '/Admin/Users/index.html' );
+    $m->no_injected_markup_ok('user admin search form');
+
+    my ($label) = grep { $_->all_text =~ /^\s*User CF / } $m->dom->find('div.form-row.hidden div.label')->each;
+    ok( $label, 'user admin form renders a condition row for the custom field' );
+    $m->dom_text_is( $label, $user_cf->Name, 'custom field name is rendered as text' );
+
+    my $option = 'select[name="UserField"] option[value="CustomField-' . $user_cf->id . '"]';
+    ok( $m->dom->at($option), 'user admin form renders the custom field in the field select' );
+    $m->dom_text_is( $option, 'CustomField: ' . $user_cf->Name, 'custom field option label is rendered as text' );
+}
+
 done_testing;

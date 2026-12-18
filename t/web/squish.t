@@ -24,6 +24,15 @@ $m->get_ok( $url . $js_link, 'follow squished js' );
 $m->content_lacks('function just_testing', "no not-by-default.js");
 $m->content_contains('jQuery.noConflict', "found default js content");
 
+diag "squished CSS is only served for themes RT provides";
+
+# Only the shape of the key is checked, not its value. 'fonts' is a directory
+# under css with no main.css, so it names no theme either.
+for my $theme ( 'no-such-theme', 'elevator-lightx', 'fonts' ) {
+    $m->get( $url . "/NoAuth/css/$theme/squished-" . ( 'a' x 32 ) . ".css" );
+    is( $m->status, 404, "no squished CSS for '$theme'" );
+}
+
 RT::Test->stop_server;
 
 diag "test squished files with customized files and devel mode disabled";

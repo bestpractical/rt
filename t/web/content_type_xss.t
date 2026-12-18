@@ -3,7 +3,9 @@ use warnings;
 
 use File::Basename;
 use File::Temp;
-use RT::Test tests => undef;
+use RT::Test::REST2 tests => undef;
+use RT::Util 'CanonicalizeContentType';
+use MIME::Base64;
 
 my $HTML_FH = File::Temp->new(UNLINK => 0, SUFFIX => '.html');
 
@@ -140,5 +142,210 @@ foreach my $strictness (1, 0) {
     }
 }
 
-done_testing;
+diag 'CanonicalizeContentType';
 
+my @canonical = (
+    [ undef,                               '' ],
+    [ '',                                  '' ],
+    [ 'image/svg+xml',                     'image/svg+xml' ],
+    [ ' image/svg+xml',                    'image/svg+xml' ],
+    [ "\timage/svg+xml ",                  'image/svg+xml' ],
+    [ "\r\nimage/svg+xml",                 'image/svg+xml' ],
+    [ 'IMAGE/SVG+XML',                     'image/svg+xml' ],
+    [ ';image/svg+xml',                    'image/svg+xml' ],
+    [ 'text/html; charset=UTF-8',          'text/html; charset=UTF-8' ],
+    [ 'text/plain; x="a,b"',               'text/plain; x="a,b"' ],
+    [ 'text/plain, text/html',             '' ],
+    [ 'text/plain;charset=gbk, text/html', '' ],
+    [ 'x/x, image/svg+xml',                '' ],
+    [ 'image/svg+xml, text/plain',         '' ],
+    [ 'text/plain image/svg+xml',          '' ],
+    [ 'text/plain; charset',               '' ],
+    [ 'text/plain; x="a,b", text/html',    '' ],
+    [ "text/plain\ttext/html",             '' ],
+    [ 'text /html',                        '' ],
+    [ '*/*',                               '' ],
+);
+
+for my $case (@canonical) {
+    my ( $input, $expected ) = @$case;
+    my $label = defined $input ? "'$input'" : 'undef';
+    $label =~ s/([^\x20-\x7e])/sprintf '\\x%02x', ord $1/ge;
+    is( CanonicalizeContentType($input), $expected, "$label canonicalizes to '$expected'" );
+}
+
+RT->Config->Set( StrictContentTypes => 1 );
+RT->Config->Set( TrustHTMLAttachments => undef );
+my ( $baseurl, $web ) = RT::Test->started_ok;
+
+my $mech = RT::Test::REST2->mech;
+my $auth = RT::Test::REST2->authorization_header;
+my $user = RT::Test::REST2->user;
+
+my $general = RT::Queue->new( RT->SystemUser );
+$general->Load('General');
+
+$user->PrincipalObj->GrantRight( Right => $_, Object => $general )
+    for qw(SeeQueue ShowTicket ModifyTicket SeeCustomField ModifyCustomField);
+
+my $cf = RT::CustomField->new( RT->SystemUser );
+my ( $cf_id, $msg ) = $cf->Create(
+    LookupType => 'RT::Queue-RT::Ticket',
+    Name       => 'Binary CF',
+    Type       => 'Binary',
+    MaxValues  => 0,
+    Queue      => 'General',
+);
+ok( $cf_id, "created a Binary custom field: $msg" );
+
+my $ticket = RT::Ticket->new( RT->SystemUser );
+my ($ticket_id) = $ticket->Create( Queue => 'General', Subject => 'content type test' );
+ok( $ticket_id, 'created a ticket' );
+
+ok( $web->login( 'test', 'password' ), 'logged in to the web UI' );
+
+my $svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
+
+my @tests = (
+    {   name     => 'svg with a leading space',
+        type     => ' image/svg+xml',
+        stored   => 'image/svg+xml',
+        download => 1,
+    },
+    {   name     => 'svg mislabeled as pdf with a leading space',
+        type     => ' application/pdf',
+        stored   => 'application/pdf',
+        download => 1,
+    },
+    {   name   => 'svg mislabeled as html with a leading space',
+        type   => ' text/html',
+        stored => 'text/html',
+        served => 'text/plain',
+    },
+    {   name   => 'svg mislabeled as png',
+        type   => 'image/png',
+        stored => 'image/png',
+        served => 'image/png',
+    },
+    {   name   => 'svg behind a comma',
+        type   => 'text/plain, image/svg+xml',
+        stored => '',
+        served => 'text/plain',
+    },
+    {   name   => 'quoted comma in a parameter is not a second type',
+        type   => 'text/plain; x="a,b"',
+        stored => 'text/plain; x="a,b"',
+        served => 'text/plain; x="a,b"',
+    },
+);
+
+my $i = 0;
+for my $test (@tests) {
+    $i++;
+    my $file = "payload$i.svg";
+    diag $test->{name};
+
+    my $res = $mech->put_json(
+        "/REST/2.0/ticket/$ticket_id",
+        {   CustomFields => {
+                $cf_id => [
+                    {   FileName    => $file,
+                        FileType    => $test->{type},
+                        FileContent => encode_base64($svg),
+                    },
+                ],
+            },
+        },
+        'Authorization' => $auth,
+    );
+    is( $res->code, 200, 'added the custom field value' );
+
+    my $values = $ticket->CustomFieldValues($cf_id);
+    my $ocfv;
+    while ( my $value = $values->Next ) {
+        $ocfv = $value if $value->Content eq $file;
+    }
+    ok( $ocfv, "found the custom field value for $file" ) or next;
+
+    is( $ocfv->ContentType // '', $test->{stored}, 'stored a canonical content type' );
+
+    my @checks
+        = $test->{download}
+        ? ( [ 'Content-Disposition' => 'attachment' ] )
+        : ( [ 'Content-Disposition' => undef ], [ 'Content-Type' => $test->{served} ] );
+
+    $res = $mech->get( "/REST/2.0/download/cf/" . $ocfv->id, 'Authorization' => $auth );
+    is( $res->code, 200, 'downloaded the value over REST 2.0' );
+    check_headers( $res, \@checks, 'REST 2.0' );
+
+    $web->get( "$baseurl/Download/CustomFieldValue/" . $ocfv->id . "/$file" );
+    is( $web->status, 200, 'downloaded the value over the web UI' );
+    check_headers( $web->response, \@checks, 'web UI' );
+}
+
+diag 'single value custom field on an asset, sent as a bare hash';
+
+# A bare hash goes through a different branch of update_custom_fields than a list.
+{
+    my $catalog = RT::Catalog->new( RT->SystemUser );
+    my ($catalog_id) = $catalog->Create( Name => 'Test catalog' );
+    ok( $catalog_id, 'created a catalog' );
+
+    $user->PrincipalObj->GrantRight( Right => $_, Object => $catalog )
+        for qw(ShowCatalog ShowAsset ModifyAsset SeeCustomField ModifyCustomField);
+
+    my $asset_cf = RT::CustomField->new( RT->SystemUser );
+    my ($asset_cf_id) = $asset_cf->Create(
+        LookupType => 'RT::Catalog-RT::Asset',
+        Name       => 'Binary Asset CF',
+        Type       => 'Binary',
+        MaxValues  => 1,
+    );
+    ok( $asset_cf_id, 'created a single value Binary custom field' );
+    $asset_cf->AddToObject($catalog);
+
+    my $asset = RT::Asset->new( RT->SystemUser );
+    my ($asset_id) = $asset->Create( Catalog => $catalog_id, Name => 'content type asset' );
+    ok( $asset_id, 'created an asset' );
+
+    my $file = 'asset.svg';
+    my $res  = $mech->put_json(
+        "/REST/2.0/asset/$asset_id",
+        {   CustomFields => {
+                $asset_cf_id => {
+                    FileName    => $file,
+                    FileType    => ' image/svg+xml',
+                    FileContent => encode_base64($svg),
+                },
+            },
+        },
+        'Authorization' => $auth,
+    );
+    is( $res->code, 200, 'added the custom field value' );
+
+    my $ocfv = $asset->CustomFieldValues($asset_cf_id)->First;
+    ok( $ocfv, 'found the custom field value' );
+    is( $ocfv->ContentType, 'image/svg+xml', 'stored a canonical content type' );
+
+    $res = $mech->get( "/REST/2.0/download/cf/" . $ocfv->id, 'Authorization' => $auth );
+    is( $res->code,                          200,          'downloaded the value over REST 2.0' );
+    is( $res->header('Content-Disposition'), 'attachment', 'REST 2.0 Content-Disposition' );
+    like( $res->decoded_content, qr/\Qalert(1)\E/, 'REST 2.0 still served the content' );
+
+    $web->get( "$baseurl/Download/CustomFieldValue/" . $ocfv->id . "/$file" );
+    is( $web->status,                                  200,          'downloaded the value over the web UI' );
+    is( $web->response->header('Content-Disposition'), 'attachment', 'web UI Content-Disposition' );
+    like( $web->content, qr/\Qalert(1)\E/, 'web UI still served the content' );
+}
+
+sub check_headers {
+    my ( $response, $checks, $label ) = @_;
+    for my $check (@$checks) {
+        my ( $header, $expected ) = @$check;
+        my $got = $response->header($header);
+        $got =~ s/;\s*charset=.*// if defined $got && $header eq 'Content-Type';
+        is( $got, $expected, "$label $header" );
+    }
+}
+
+done_testing;

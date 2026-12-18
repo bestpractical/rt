@@ -354,4 +354,363 @@ foreach my $id ( sort keys %expected ) {
 
 }
 
+my $workflow_queue = RT::Test->load_or_create_queue( Name => 'Workflow' );
+ok( $workflow_queue && $workflow_queue->id, 'created the queue the workflow runs in' );
+
+my $other_queue = RT::Test->load_or_create_queue( Name => 'Other' );
+ok( $other_queue && $other_queue->id, 'created the queue the delegate has no rights on' );
+
+my $delegate = RT::Test->load_or_create_user(
+    Name     => 'workflow-admin',
+    Password => 'password',
+);
+ok( $delegate && $delegate->id, 'created the delegated queue admin' );
+
+ok(
+    RT::Test->set_rights(
+        {   Principal => $delegate,
+            Object    => $workflow_queue,
+            Right     => [
+                qw(ShowTicket CreateTicket ModifyTicket CommentOnTicket
+                    ShowTemplate ModifyTemplate ShowScrips ModifyScrips)
+            ],
+        },
+    ),
+    'granted the delegate queue admin rights on the workflow queue only'
+);
+
+ok( !$delegate->PrincipalObj->HasRight( Object => RT->System, Right => 'SuperUser' ),
+    'delegate is not a superuser' );
+
+# Without ExecuteCode the delegate can only author Simple templates, so the templates
+# below reach the other queue without interpolating code.
+ok( !$delegate->PrincipalObj->HasRight( Object => RT->System, Right => 'ExecuteCode' ),
+    'delegate cannot execute code' );
+
+my $delegate_cu = RT::CurrentUser->new($delegate);
+
+my $trigger = RT::Test->create_ticket(
+    Queue   => $workflow_queue,
+    Subject => 'workflow trigger',
+);
+
+my $other_ticket = RT::Test->create_ticket(
+    Queue   => $other_queue,
+    Subject => 'ticket in the other queue',
+);
+
+my $trigger_as_delegate = RT::Ticket->new($delegate_cu);
+$trigger_as_delegate->Load( $trigger->id );
+ok( $trigger_as_delegate->CurrentUserCanSee, 'delegate can see the trigger ticket' );
+
+diag 'The delegate cannot reach the other queue directly';
+
+my $direct_create = RT::Ticket->new($delegate_cu);
+my ( $direct_id, undef, $direct_msg ) = $direct_create->Create(
+    Queue   => $other_queue->id,
+    Subject => 'direct create',
+);
+ok( !$direct_id, 'delegate cannot create a ticket in the other queue' );
+is( $direct_msg, "No permission to create tickets in the queue 'Other'",
+    'the direct create is denied' );
+
+my $other_as_delegate = RT::Ticket->new($delegate_cu);
+$other_as_delegate->Load( $other_ticket->id );
+is( $other_as_delegate->id, $other_ticket->id,
+    'loaded the other queue ticket by id as the delegate' );
+ok( !$other_as_delegate->CurrentUserCanSee,
+    'delegate cannot see the other queue ticket' );
+
+my ( $moved, $move_msg ) = $other_as_delegate->SetQueue( $workflow_queue->id );
+ok( !$moved, 'delegate cannot move the other queue ticket' );
+is( $move_msg, 'Permission Denied', 'the direct move is denied' );
+
+my $denied = "A template in the Workflow queue can only create or update "
+    . "tickets in that queue. Contact your RT admin for additional rights.";
+
+diag 'A queue-local template cannot create a ticket in another queue';
+
+my ( $create_id, $create_msg ) = save_template(
+    $delegate_cu,
+    'Cross Queue Create',
+    '===Create-Ticket: cross',
+    'Queue: ' . $other_queue->Name,
+    'Subject: created by the delegate',
+    'Content: created by the delegate',
+    'ENDOFCONTENT',
+);
+ok( !$create_id, 'delegate cannot save a template that creates in another queue' );
+is( $create_msg, $denied, 'the cross queue create is denied' );
+
+diag 'A queue-local template cannot update a ticket in another queue by id';
+
+my ( $update_id, $update_msg ) = save_template(
+    $delegate_cu,
+    'Cross Queue Update',
+    '===Update-Ticket: ' . $other_ticket->id,
+    'Subject: taken by the delegate',
+);
+ok( !$update_id, 'delegate cannot save a template that updates a ticket by id' );
+is( $update_msg, $denied, 'the cross queue update is denied' );
+
+diag 'A queue-local template cannot move its own queue ticket to another queue';
+
+my $local_ticket = RT::Test->create_ticket(
+    Queue   => $workflow_queue,
+    Subject => 'ticket in the workflow queue',
+);
+
+my ( $move_id, $move_denied_msg ) = save_template(
+    $delegate_cu,
+    'Cross Queue Move',
+    '===Update-Ticket: ' . $local_ticket->id,
+    'Queue: ' . $other_queue->Name,
+);
+ok( !$move_id, 'delegate cannot save a template that moves a ticket out of the queue' );
+is( $move_denied_msg, $denied, 'the cross queue move is denied' );
+
+diag 'A template is confined to its own queue whatever its author can reach';
+
+my $both_queues = RT::Test->load_or_create_user(
+    Name     => 'both-queues-admin',
+    Password => 'password',
+);
+ok(
+    RT::Test->add_rights(
+        {   Principal => $both_queues,
+            Object    => $workflow_queue,
+            Right     => [qw(ShowTicket CreateTicket ModifyTicket ShowTemplate ModifyTemplate)],
+        },
+        {   Principal => $both_queues,
+            Object    => $other_queue,
+            Right     => [qw(ShowTicket CreateTicket ModifyTicket ShowTemplate ModifyTemplate)],
+        },
+    ),
+    'granted the second admin rights on both queues'
+);
+ok( $both_queues->PrincipalObj->HasRight(
+    Object => $other_queue, Right => 'ModifyTicket' ),
+    'the second admin can modify tickets in the other queue directly' );
+ok( !$both_queues->PrincipalObj->HasRight(
+    Object => RT->System, Right => 'ModifyTemplate' ),
+    'but holds no system wide ModifyTemplate' );
+
+my ( $both_id, $both_msg ) = save_template(
+    RT::CurrentUser->new($both_queues),
+    'Both Queues Create',
+    '===Create-Ticket: cross',
+    'Queue: ' . $other_queue->Name,
+    'Subject: created by an admin of both queues',
+    'Content: created by an admin of both queues',
+    'ENDOFCONTENT',
+);
+ok( !$both_id, 'an author with rights on the other queue is confined to this one' );
+is( $both_msg, $denied, 'the cross queue create is denied' );
+
+diag 'Field names are read the way the action reads them';
+
+# The action lowercases field names and strips hyphens, so these all mean Queue.
+for my $field ( 'queue', 'QUEUE', 'Qu-eue' ) {
+    my ( $id, $msg ) = save_template(
+        $delegate_cu,
+        "Cross Queue Move $field",
+        '===Update-Ticket: ' . $local_ticket->id,
+        $field . ': ' . $other_queue->Name,
+    );
+    ok( !$id, "delegate cannot reach another queue with a '$field' field" );
+    is( $msg, $denied, "the '$field' field is denied" );
+}
+
+diag 'A Queue line in a ticket body is not a directive';
+
+# Content runs to ENDOFCONTENT, so the second Queue line is body text, not a field.
+my ( $body_id, $body_msg ) = save_template(
+    $delegate_cu,
+    'Queue Named In Body',
+    '===Create-Ticket: local',
+    'Queue: ' . $workflow_queue->Name,
+    'Subject: mentions another queue',
+    'Content: Please file your next request in',
+    'Queue: ' . $other_queue->Name,
+    'ENDOFCONTENT',
+);
+ok( $body_id,
+    "delegate can save a template whose body names another queue: $body_msg" );
+
+diag 'Comma separated templates are checked too';
+
+my ( $csv_id, $csv_msg ) = save_template(
+    $delegate_cu,
+    'Cross Queue CSV',
+    'id,Queue,Subject',
+    'cross,' . $other_queue->Name . ',created by the delegate',
+);
+ok( !$csv_id, 'delegate cannot save a csv template that creates in another queue' );
+is( $csv_msg, $denied, 'the cross queue csv create is denied' );
+
+diag 'An ordinary template is not mistaken for a workflow';
+
+my ( $prose_id, $prose_msg ) = save_template(
+    $delegate_cu,
+    'Ordinary Prose',
+    'Subject: We got your request',
+    '',
+    'Hi there. Thanks for writing in and someone will be with you shortly.',
+);
+ok( $prose_id, "delegate can save an ordinary template: $prose_msg" );
+
+diag 'Editing a saved template is checked the same way';
+
+my ( $local_id, $local_msg ) = save_template(
+    $delegate_cu,
+    'Local Update',
+    '===Update-Ticket: ' . $local_ticket->id,
+    'Subject: updated by the workflow',
+);
+ok( $local_id, "delegate can save a template confined to its own queue: $local_msg" );
+
+my $saved = RT::Template->new($delegate_cu);
+$saved->Load($local_id);
+my ( $edited, $edit_msg ) = $saved->SetContent(
+    join( "\n",
+        '===Update-Ticket: ' . $other_ticket->id,
+        'Subject: taken by the delegate',
+        '',
+    )
+);
+ok( !$edited, 'delegate cannot edit a template to reach another queue' );
+is( $edit_msg, $denied, 'the edit is denied' );
+
+diag 'The check does not depend on the user being able to read the template';
+
+# Without ShowTemplate, Queue and Type read as undef, so a check that reads them the
+# ordinary way would skip itself.
+my $no_show = RT::Test->load_or_create_user(
+    Name     => 'no-show-admin',
+    Password => 'password',
+);
+ok(
+    RT::Test->add_rights(
+        {   Principal => $no_show,
+            Object    => $workflow_queue,
+            Right     => ['ModifyTemplate'],
+        },
+    ),
+    'granted ModifyTemplate without ShowTemplate'
+);
+ok( !$no_show->PrincipalObj->HasRight(
+    Object => $workflow_queue, Right => 'ShowTemplate' ),
+    'the user cannot see templates in the queue' );
+
+my $unreadable = RT::Template->new( RT::CurrentUser->new($no_show) );
+$unreadable->Load($local_id);
+is( $unreadable->id, $local_id, 'the user can still load the template by id' );
+ok( !defined $unreadable->Queue, 'but reads no queue from it' );
+
+my ( $no_show_edited, $no_show_msg ) = $unreadable->SetContent(
+    join( "\n",
+        '===Update-Ticket: ' . $other_ticket->id,
+        'Subject: taken by the delegate',
+        '',
+    )
+);
+ok( !$no_show_edited,
+    'a user who cannot read the template still cannot reach another queue' );
+is( $no_show_msg, $denied, 'the edit is denied' );
+
+diag 'A globally granted ModifyTemplate reaches every queue';
+
+my $global_admin = RT::Test->load_or_create_user(
+    Name     => 'global-template-admin',
+    Password => 'password',
+);
+ok( $global_admin && $global_admin->id, 'created the global template admin' );
+
+# add_rights, not set_rights, so the delegate's queue grants survive.
+ok(
+    RT::Test->add_rights(
+        {   Principal => $global_admin,
+            Object    => RT->System,
+            Right     => [qw(ShowTemplate ModifyTemplate)],
+        },
+    ),
+    'granted the global admin ModifyTemplate on the system'
+);
+
+ok( !$global_admin->PrincipalObj->HasRight( Object => RT->System, Right => 'SuperUser' ),
+    'global admin is not a superuser' );
+ok( !$global_admin->PrincipalObj->HasRight( Object => RT->System, Right => 'ExecuteCode' ),
+    'global admin cannot execute code' );
+
+ok( $global_admin->PrincipalObj->HasRight(
+    Object => $workflow_queue, Right => 'ModifyTemplate' ),
+    'global admin can write templates in the workflow queue' );
+
+my $global_admin_cu = RT::CurrentUser->new($global_admin);
+
+my ( $global_create_id, $global_create_msg ) = save_template(
+    $global_admin_cu,
+    'Global Admin Create',
+    '===Create-Ticket: cross',
+    'Queue: ' . $other_queue->Name,
+    'Subject: created by the global admin',
+    'Content: created by the global admin',
+    'ENDOFCONTENT',
+);
+ok( $global_create_id,
+    "global admin can save a queue template that creates in another queue: $global_create_msg" );
+
+my ( $global_update_id, $global_update_msg ) = save_template(
+    $global_admin_cu,
+    'Global Admin Update',
+    '===Update-Ticket: ' . $other_ticket->id,
+    'Subject: updated by the global admin',
+);
+ok( $global_update_id,
+    "global admin can save a queue template that updates a ticket in another queue: $global_update_msg" );
+
+diag 'The workflow still runs against its own queue';
+
+my $scrip = RT::Scrip->new($delegate_cu);
+my ( $scrip_id, $scrip_msg ) = $scrip->Create(
+    Queue          => $workflow_queue->id,
+    Description    => 'Local Update',
+    ScripCondition => 'On Comment',
+    ScripAction    => 'Create Tickets',
+    Template       => $local_id,
+);
+ok( $scrip_id, "delegate created a Create Tickets scrip: $scrip_msg" );
+
+my ( $comment_id, $comment_msg ) = $trigger_as_delegate->Comment(
+    Content => 'run the workflow',
+);
+ok( $comment_id, "delegate triggered the workflow: $comment_msg" );
+
+$local_ticket->Load( $local_ticket->id );
+is( $local_ticket->Subject, 'updated by the workflow',
+    'the workflow updated the ticket in its own queue' );
+
+$other_ticket->Load( $other_ticket->id );
+is( $other_ticket->Queue, $other_queue->id,
+    'the other queue ticket did not move' );
+is( $other_ticket->Subject, 'ticket in the other queue',
+    'the other queue ticket did not change' );
+
+$other_as_delegate = RT::Ticket->new($delegate_cu);
+$other_as_delegate->Load( $other_ticket->id );
+ok( !$other_as_delegate->CurrentUserCanSee,
+    'delegate still cannot see the other queue ticket' );
+
+sub save_template {
+    my ( $current_user, $name, @content ) = @_;
+
+    my $template = RT::Template->new($current_user);
+    return $template->Create(
+        Queue   => $workflow_queue->id,
+        Name    => $name,
+        Type    => 'Simple',
+        Content => join( "\n", @content, '' ),
+    );
+}
+
 done_testing();

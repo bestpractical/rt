@@ -230,4 +230,107 @@ diag "Test a basic article create";
     is( $m->dom->at('select[name=Class]')->val, $class2->Id, "Current class is selected" );
 }
 
+my $class_a = RT::Class->new( RT->SystemUser );
+ok( ( $class_a->Create( Name => 'class a' ) )[0], 'created class a' );
+my $class_b = RT::Class->new( RT->SystemUser );
+ok( ( $class_b->Create( Name => 'class b' ) )[0], 'created class b' );
+
+my $article_cf = RT::Test->load_or_create_custom_field( Name => 'article cf', Type => 'FreeformSingle', LookupType => 'RT::Class-RT::Article' );
+ok( ( $article_cf->AddToObject($_) )[0], 'applied article cf to ' . $_->Name ) for $class_a, $class_b;
+
+my $link_target = RT::Test->create_ticket( Queue => 'General', Subject => 'link target' );
+
+my $article = RT::Article->new( RT->SystemUser );
+ok( ( $article->Create( Class => $class_a->id, Name => 'submit test article' ) )[0], 'created article' );
+
+diag 'the article page changes nothing without its submit button';
+{
+    my $cf_arg = 'Object-RT::Article-' . $article->id . '-CustomField-' . $article_cf->id . '-Value';
+    $m->get_ok( '/Articles/Article/Edit.html?id=' . $article->id . '&Class=' . $class_b->id );
+    $article->Load( $article->id );
+    is( $article->Class, $class_a->id, 'class not changed' );
+
+    $m->get_ok( '/Articles/Article/Edit.html?id='
+            . $article->id
+            . "&Name=changed&$cf_arg=changed&$cf_arg-Magic=1&"
+            . $article->id
+            . '-RefersTo='
+            . $link_target->URI );
+    $article->Load( $article->id );
+    is( $article->Name, 'submit test article', 'name not changed' );
+    is( $article->FirstCustomFieldValue( $article_cf->id ), undef, 'custom field not changed' );
+    is( $article->RefersTo->Count, 0, 'link not added' );
+
+    $m->get_ok( '/Articles/Article/Edit.html?id=new&Class='
+            . $class_a->id
+            . '&Name=no-submit-article&Summary=no-submit&SortOrder=0&Disabled=0' );
+    my $new_article = RT::Article->new( RT->SystemUser );
+    $new_article->LoadByCols( Name => 'no-submit-article' );
+    ok( !$new_article->id, 'article not created' );
+
+    $m->get_ok( '/Articles/Article/Edit.html?id=' . $article->id );
+    $m->submit_form_ok(
+        {   form_name => 'EditArticle',
+            fields    => { Name => 'changed', $cf_arg => 'changed' },
+            button    => 'Submit',
+        },
+        'submitted the article form'
+    );
+    $article->Load( $article->id );
+    is( $article->Name, 'changed', 'name changed on submit' );
+    is( $article->FirstCustomFieldValue( $article_cf->id ), 'changed', 'custom field changed on submit' );
+}
+
+diag 'Article topic names in the article chooser are escaped';
+{
+    my $xss = RT::Test->xss_payload;
+
+    my $topic_queue = RT::Test->load_or_create_queue( Name => 'Topic escaping' );
+    ok( $topic_queue->id, 'created a queue' );
+
+    my $topic_class = RT::Class->new( RT->SystemUser );
+    my ( $ok, $msg ) = $topic_class->Create( Name => 'Escaping' );
+    ok( $ok, "created an article class: $msg" );
+    ( $ok, $msg ) = $topic_class->AddToObject($topic_queue);
+    ok( $ok, "applied the article class to the queue: $msg" );
+
+    my $queues_topic = RT::Topic->new( RT->SystemUser );
+    ( $ok, $msg ) = $queues_topic->Create(
+        Name       => 'Queues',
+        Parent     => 0,
+        ObjectType => 'RT::System',
+        ObjectId   => 1,
+    );
+    ok( $ok, "created the Queues topic: $msg" );
+
+    my $queue_topic = RT::Topic->new( RT->SystemUser );
+    ( $ok, $msg ) = $queue_topic->Create(
+        Name       => $topic_queue->Name,
+        Parent     => $queues_topic->id,
+        ObjectType => 'RT::System',
+        ObjectId   => 1,
+    );
+    ok( $ok, "created the topic for the queue: $msg" );
+
+    my $topic = RT::Topic->new( RT->SystemUser );
+    ( $ok, $msg ) = $topic->Create(
+        Name       => "Topic $xss",
+        Parent     => $queue_topic->id,
+        ObjectType => 'RT::Class',
+        ObjectId   => $topic_class->id,
+    );
+    ok( $ok, "created a topic with markup in its name: $msg" );
+
+    my $topic_ticket = RT::Test->create_ticket( Queue => $topic_queue->id, Subject => 'Escaping of topic names' );
+    ok( $topic_ticket->id, 'created a ticket' );
+
+    $m->get_ok( $url . '/Ticket/Update.html?Action=Respond&id=' . $topic_ticket->id );
+    $m->no_injected_markup_ok('article topic chooser');
+
+    my $option = 'select[name="Articles-Include-Topic"] option:not([value=""])';
+    ok( $m->dom->at($option), 'ticket update page renders the topic chooser' );
+    $m->dom_attr_is( $option, 'value', $topic->id, 'topic option value is the topic id' );
+    $m->dom_text_is( $option, $topic->Name, 'topic name is rendered as text' );
+}
+
 done_testing;
