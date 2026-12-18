@@ -316,4 +316,39 @@ $m->text_contains('first asset search');
 $m->text_contains('first asset chart');
 $m->text_contains('Asset count', 'asset chart content');
 
+$m->get_ok( $url . "Dashboards/Modify.html?Create=1" );
+$m->form_name('ModifyDashboard');
+$m->field( Name => 'inner dashboard' );
+$m->click_button( value => 'Create' );
+my ($inner_id) = ( $m->uri =~ /id=(\d+)/ );
+ok( $inner_id, "got inner dashboard ID, $inner_id" );
+
+$res = $m->post(
+    $url . "Dashboards/Queries.html?id=$inner_id",
+    {   Update  => 1,
+        Content => JSON::encode_json(
+            [ { Layout => 'col-md-6, col-md-6', Elements => [ [ $searches{'My Tickets'} ], [] ] } ]
+        ),
+    },
+);
+is( $res->code, 200, 'add search to inner dashboard' );
+$m->content_contains('Dashboard updated');
+
+$content = [
+    {   Layout   => 'col-md-8, col-md-4',
+        Elements => [
+            [ { portlet_type => 'dashboard', id => $inner_id, description => 'Dashboard: inner dashboard' } ], []
+        ],
+    }
+];
+$res = $m->post(
+    $url . "Dashboards/Queries.html?id=$id",
+    { Update => 1, Content => JSON::encode_json($content) },
+);
+is( $res->code, 200, 'add inner dashboard to homepage' );
+$m->content_contains('Dashboard updated');
+
+$m->get_ok($url);
+$m->content_like( qr/id="body".*highest priority tickets I own/s, 'search in nested dashboard row is rendered' );
+
 done_testing;
