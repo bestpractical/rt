@@ -21,6 +21,8 @@ my $include = RT::Test->load_or_create_custom_field(
     IncludeContentForValue  => '__CustomField__',
 );
 
+diag 'CVE-2011-2083: dangerous URLs in LinkValueTo and IncludeContentForValue are not linked';
+
 my $data_uri = 'data:text/html;base64,PHNjcmlwdD5hbGVydChkb2N1bWVudC5jb29raWUpPC9zY3JpcHQ+';
 my $xss      = q{')-eval(decodeURI('alert("xss")'))-('};
 

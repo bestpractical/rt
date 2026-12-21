@@ -24,6 +24,8 @@ END {
     unlink $HTML_Name;
 }
 
+diag 'CVE-2022-25802: uploaded HTML is not served as HTML';
+
 foreach my $strictness (1, 0) {
     foreach my $trust_level (0, 1) {
         RT->Config->Set('StrictContentTypes', $strictness);

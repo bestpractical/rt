@@ -9,6 +9,8 @@ plan skip_all => 'GraphViz required.'
 my ($base, $m) = RT::Test->started_ok;
 $m->login;
 
+diag 'CVE-2011-5092: LeadingLink and ShowLinks cannot call ticket methods';
+
 for my $arg (qw(LeadingLink ShowLinks)) {
     my $ticket = RT::Test->create_ticket(
         Queue   => 'General',
