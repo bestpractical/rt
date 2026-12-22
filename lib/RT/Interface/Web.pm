@@ -1145,7 +1145,12 @@ sub AttemptExternalAuth {
     elsif ($logged_in_external_user) {
         # The logged in external user was deauthed by the auth system and we
         # should kick them out.
-        AbortExternalAuth( Error => "Deauthorized" );
+        if ( RT->Config->Get('WebFallbackToRTLogin') ) {
+            _ForceLogout();
+        }
+        else {
+            AbortExternalAuth( Error => "Deauthorized" );
+        }
     }
     elsif (not RT->Config->Get('WebFallbackToRTLogin')) {
         # Abort if we don't want to fallback internally
