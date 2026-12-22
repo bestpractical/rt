@@ -325,7 +325,7 @@ Returns the name of this shared setting.
 
 sub Name {
     my $self = shift;
-    return unless ref($self->{'Attribute'}) eq 'RT::Attribute';
+    return undef unless ref($self->{'Attribute'}) eq 'RT::Attribute';
     return $self->{'Attribute'}->Description();
 }
 
