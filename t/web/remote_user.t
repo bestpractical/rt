@@ -71,12 +71,26 @@ diag "Continuous + Fallback";
         $m->auth("");
 
         # ...see if RT notices
-        $m->get($url);
-        is $m->status, 403, "403 Forbidden from RT";
-
-        # Next request gets us the login form
         $m->get_ok($url);
-        $m->content_like(qr/Login/, "Login form");
+        ok $m->form_name('login'), "Login form on the homepage";
+
+        $m->auth("root");
+        $m->get_ok($url);
+        ok $m->logged_in_as("root"), "Logged in as root again";
+
+        $m->auth("");
+        $m->get_ok("$url/Search/Build.html");
+        like $m->uri, qr'/NoAuth/Login\.html', "Redirected to the login page";
+        $m->submit_form_ok({
+            form_name => 'login',
+            fields    => {
+                user => 'root',
+                pass => 'password',
+            },
+        }, "Submitted login form");
+        ok $m->logged_in_as("root"), "Logged in internally as root";
+        like $m->uri, qr'/Search/Build\.html', "Back at the originally requested page";
+        ok $m->logout, "Logged out";
     }
 
     diag "External auth with invalid user, login internally";
@@ -155,6 +169,14 @@ diag "WebRemoteUserAutocreate";
         ok $user->id, "Found newly created user";
         is $user->Organization, "BPS", "Found Organization from UserAutocreateDefaultsOnLogin hash";
         ok $user->Privileged, "Privileged by default";
+    }
+
+    diag "Deauthorized user without fallback";
+    {
+        $m->auth("");
+        $m->get($url);
+        is $m->status, 403, "Forbidden";
+        $m->text_contains("No longer authorized");
     }
 
     stop_server(\$m);
