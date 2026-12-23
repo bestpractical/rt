@@ -3671,7 +3671,28 @@ sub _parser {
                                 }
                             }
                         }
-                        $value = "CAST($value AS $cast_as)" if $cast_as;
+                        if ($cast_as) {
+
+                            # BIGINT to avoid overflow on long digit strings
+                            my $type = $cast_as eq 'INTEGER' ? 'BIGINT' : $cast_as;
+
+                            my $check;
+                            if ( RT->DatabaseHandle->dbh->{pg_server_version} >= 160000 ) {
+                                $check = "pg_input_is_valid($value, '$type')";
+                            }
+                            else {
+                                # Format check only, out of range values like 2026-02-30 still abort the query
+                                my %castable = (
+                                    TIMESTAMP => '[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2}:[0-9]{2})?',
+                                    INTEGER   => '[+-]?[0-9]{1,18}',
+                                    DECIMAL   => '[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?',
+                                );
+                                my $pattern = '^[[:space:]]*' . $castable{$cast_as} . '[[:space:]]*$';
+                                $check = "$value ~ '$pattern'";
+                            }
+
+                            $value = "CASE WHEN $check THEN CAST($value AS $type) END";
+                        }
                     }
                     elsif ( RT->Config->Get('DatabaseType') eq 'Oracle' ) {
                         if ( $cast_as && $cast_as eq 'DECIMAL' ) {
