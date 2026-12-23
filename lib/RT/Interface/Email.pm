@@ -1486,47 +1486,69 @@ sub _RecordSendEmailFailure {
     }
 }
 
-# Hash describing how various formatters format <blockquote>...</blockquote>
-# regions.
-our $BlockquoteDescriptor = {
-    w3m       => { indent => 4 },
-    elinks    => { indent => 2 },
-    links     => { indent => 2 },
-    html2text => { indent => 5 },
-    lynx      => { indent => 2 },
-    core      => { indent => 2 },
-};
-
-=head3 ConvertBlockquoteIndentsToQuotemarks
-
-Given plain text that has been converted from HTML to text, adjust
-it to quote blockquote regions with ">".
-
-=cut
-
-sub ConvertBlockquoteIndentsToQuotemarks {
-    my ($text, $converter) = @_;
-
-    return $text unless exists($BlockquoteDescriptor->{$converter});
-    my $n = $BlockquoteDescriptor->{$converter}{indent};
-    my $spaces = ' ' x $n;
-
-    # Convert each level of indentation to a ">"; add a space aferwards
-    # for readability
-    $text =~ s|^(($spaces)+)|">" x (length($1)/$n) . " "|gem;
-    return $text;
-}
-
-=head3 ConvertHTMLToText HTML
+=head3 ConvertHTMLToText HTML, [Quote => 1]
 
 Takes HTML characters and converts it to plain text characters.
 Appropriate for generating a plain text part from an HTML part of an
-email.  Returns undef if conversion fails.
+email. Returns undef if conversion fails.
+
+Lines inside C<< <blockquote> >> are prefixed with ">". If a blockquote
+shares lines with table borders or other table cells, nothing is
+prefixed. Pass a false C<Quote> to disable prefixing.
 
 =cut
 
+my $QuoteStartMarker = 'RTBLOCKQUOTESTARTMARKER';
+my $QuoteEndMarker   = 'RTBLOCKQUOTEENDMARKER';
+
 sub ConvertHTMLToText {
-    return _HTMLFormatter()->(@_);
+    my $html = shift;
+    my %args = (
+        Quote => 1,
+        @_,
+    );
+
+    return _HTMLFormatter()->($html) unless $args{Quote};
+
+    # Formatters indent both blockquotes and lists, so mark blockquotes
+    # to tell them apart after formatting.
+    my $marked = $html;
+    $marked =~ s{<blockquote\b[^>]*>\K}{<p>$QuoteStartMarker</p>}gi;
+    $marked =~ s{(?=</blockquote\s*>)}{<p>$QuoteEndMarker</p>}gi;
+
+    my $text = _HTMLFormatter()->($marked);
+    return $text unless defined $text;
+
+    # Table borders or other cells can share a line with a marker, in which
+    # case there is no reliable way to tell which lines to quote.
+    my $marker = qr/$QuoteStartMarker|$QuoteEndMarker/;
+    return _HTMLFormatter()->($html) if $text =~ /\S[^\S\n]*$marker|$marker[^\S\n]*\S/;
+
+    my ( @indents, @lines, $skip_blank );
+    for my $line ( split /\n/, $text, -1 ) {
+        if ( $line =~ /^(\s*)$QuoteStartMarker\s*$/ ) {
+            push @indents, $1;
+            $skip_blank = 1;
+            next;
+        }
+        if ( $line =~ /^\s*$QuoteEndMarker\s*$/ ) {
+            pop @indents;
+            pop @lines if @lines && $lines[-1] !~ /\S/;
+            $skip_blank = 0;
+            next;
+        }
+        if ( $line !~ /\S/ ) {
+            next if $skip_blank;
+        }
+        elsif (@indents) {
+            my $length = length $indents[-1];
+            $line =~ s/^[ \t]{0,$length}//;
+            $line = '>' x @indents . " $line";
+        }
+        $skip_blank = 0;
+        push @lines, $line;
+    }
+    return join "\n", @lines;
 }
 
 sub _HTMLFormatter {
@@ -1596,8 +1618,7 @@ sub _HTMLFormatter {
                         leftmargin => 0, rightmargin => 78
                     );
                 };
-                $text = Encode::decode( "UTF-8", $text );
-                return ConvertBlockquoteIndentsToQuotemarks($text, $prog);
+                return Encode::decode( "UTF-8", $text );
             };
         }
         RT->Config->Set( HTMLFormatter => $prog );
@@ -1626,7 +1647,7 @@ sub _HTMLFormatText {
         $text //= '';
     };
     $RT::Logger->error("Failed to downgrade HTML to plain text: $@") if $@;
-    return ConvertBlockquoteIndentsToQuotemarks($text, 'core');
+    return $text;
 }
 
 
