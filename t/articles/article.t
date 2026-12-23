@@ -323,4 +323,20 @@ ok ($trans->Field eq 'Summary', "it is about setting the Summary");
 is  ($trans->NewValue , 'testFoo', "The new content is 'foo'");
 is ($trans->OldValue,$s, "the old value was preserved");
 
+{
+    my $cf = RT::CustomField->new($RT::SystemUser);
+    ( $id, $msg ) = $cf->Create(
+        Name       => 'HTML Body',
+        Type       => 'HTML',
+        MaxValues  => 1,
+        LookupType => RT::Article->CustomFieldLookupType,
+    );
+    ok( $id, $msg );
+    my ($parsed) = $art->ParseTemplate(
+        '<p>{</p><blockquote>my $x = 6;<br>$x * 7</blockquote><p>}</p>',
+        CustomField => $cf,
+    );
+    is( $parsed, '<p>42</p>', 'Code in a blockquote is run without quote marks' );
+}
+
 done_testing();
