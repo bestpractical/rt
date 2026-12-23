@@ -281,6 +281,14 @@ diag "Columns as values in searches";
     $count = $tickets->Count();
     is( $count, 1, 'Found 1 ticket' );
 
+    ( $ret, $msg ) = $tickets->FromSQL('id < CF.foo');
+    ok( $ret, 'Ran query with id < CF.foo' );
+    is( $tickets->Count, 1, 'Found 1 ticket' );
+
+    ( $ret, $msg ) = $tickets->FromSQL('id = CF.bar');
+    ok( $ret, 'Ran query with id = CF.bar' );
+    is( $tickets->Count, 0, 'Found 0 tickets' );
+
     my $cf_beta = RT::Test->load_or_create_custom_field( Name => 'Beta Date', Type => 'DateTime', Queue => 0 );
     ( $ret, $msg ) = $tickets->FromSQL('Due = CF.{Beta Date}');
     ok( $ret, 'Ran query with Due = CF.{Beta Date}' );
@@ -298,6 +306,20 @@ diag "Columns as values in searches";
         ok( $ret, "Ran query with CF.foo $operator 1900" );
         $count = $tickets->Count();
         is( $count, 1, 'Found 1 ticket' );
+    }
+
+    ( $ret, $msg ) = $tickets->FromSQL('Due = CF.foo');
+    ok( $ret, 'Ran query with Due = CF.foo' );
+    is( $tickets->Count, 0, 'Found 0 tickets' );
+
+    SKIP: {
+        skip 'Pg older than 16 cannot check date ranges', 3
+            if RT->Config->Get('DatabaseType') eq 'Pg' && RT->DatabaseHandle->dbh->{pg_server_version} < 160000;
+
+        ok( $ticket->AddCustomFieldValue( Field => $cf_foo, Value => '2026-02-30' ) );
+        ( $ret, $msg ) = $tickets->FromSQL('Due = CF.foo');
+        ok( $ret, 'Ran query with Due = CF.foo' );
+        is( $tickets->Count, 0, 'Found 0 tickets' );
     }
 
     ok( $ticket->AddCustomFieldValue( Field => $cf_beta, Value => $date->ISO( Timezone => 'user' ) ) );
