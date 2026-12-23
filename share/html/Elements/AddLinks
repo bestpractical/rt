@@ -147,7 +147,9 @@ my $link_excludes_json = JSON( \%link_excludes );
 % for my $pf (@prefill) {
     <& /Elements/AddLinksRow, id => $id, First => 0, InitField => $pf->{field}, InitValue => $pf->{value}, InitObjectType => $pf->{object_type}, InitId => $pf->{init_id}, DefaultType => $default_type &>
 % }
+% if ( !@prefill ) {
     <& /Elements/AddLinksRow, id => $id, First => 1, DefaultType => $default_type &>
+% }
     <& /Elements/AddLinksRow, id => $id, First => 0, DefaultType => $default_type &>
   </div>
 
