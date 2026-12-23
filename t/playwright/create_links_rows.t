@@ -188,4 +188,59 @@ is( $txn_hidden, 'txn:12', 'pasted txn: shorthand composes the txn: submit value
 $p->wait_for_element('div.ticket-info-links .add-link-row:nth-child(4)');
 pass('pasting a txn: shorthand appends a blank row');
 
+diag "Remove icons";
+{
+    my $row_sel = 'div.ticket-info-links .add-link-row';
+
+    # Each row as "<displayed value>|<submitted value>|<icon visibility>"
+    my $rows_are = sub {
+        my ( $expected, $name ) = @_;
+        my $got = $p->{page}->evaluate(
+            qq{return Array.from(document.querySelectorAll("$row_sel")).map(row => [
+                Array.from(row.querySelectorAll(".link-value + .ts-wrapper .item")).map(item => item.textContent).join(","),
+                row.querySelector(".link-value-submit").value,
+                getComputedStyle(row.querySelector(".remove-link-row")).visibility
+            ].join("|")).join(" ")}
+        );
+        is( $got, join( ' ', @$expected ), $name );
+    };
+    my $remove_row = sub {
+        my $nth = shift;
+        $p->{page}->locator("$row_sel:nth-child($nth) .remove-link-row")->click();
+    };
+    my $wait_for_rows = sub {
+        $p->{handle}->await(
+            $p->{page}->waitForFunction(
+                qq{document.querySelector("$row_sel input.link-value.tomselected") !== null && document.querySelector("$row_sel input.link-value:not(.tomselected)") === null}
+            )
+        );
+    };
+
+    $p->get_ok("$url/Ticket/Create.html?Queue=1");
+    $wait_for_rows->();
+    $rows_are->( [ '||visible', '||hidden' ], 'only the last blank row has no remove icon' );
+
+    $remove_row->(1);
+    $rows_are->( ['||hidden'], 'removing the first row leaves the last blank row' );
+
+    $p->{page}->locator($ctrl)->click();
+    $p->{page}->locator($ctrl)->fill($ta_id);
+    $p->{page}->evaluate(qq{document.querySelector("$ctrl").blur()});
+    $p->wait_for_element("$row_sel:nth-child(2)");
+    $rows_are->( [ "$ta_id|$ta_id|visible", '||hidden' ], 'filling the last row adds a remove icon and a new blank row' );
+
+    $remove_row->(1);
+    $rows_are->( ['||hidden'], 'removing the only link leaves the blank row' );
+
+    $p->get_ok( "$url/Ticket/Create.html?Queue=1&new-RefersTo=$ta_id&new-RefersTo=$tb_id" );
+    $wait_for_rows->();
+    $rows_are->(
+        [ "$ta_id|$ta_id|visible", "$tb_id|$tb_id|visible", '||hidden' ],
+        'prefilled rows have remove icons and the blank row does not'
+    );
+    $remove_row->(1);
+    $remove_row->(1);
+    $rows_are->( ['||hidden'], 'removing every prefilled row leaves the blank row' );
+}
+
 done_testing;

@@ -1836,15 +1836,15 @@ diag "Add links rows after a queue change on ticket create";
     $m->get_ok( $url . '&new-RefersTo=' );
     is_deeply(
         $rows->(),
-        [ { value => '', removable => 0 }, { value => '', removable => 1 } ],
+        [ { value => '', removable => 1 }, { value => '', removable => 0 } ],
         'two blank rows when no links were entered'
     );
 
     $m->get_ok( $url . join '&new-RefersTo=', ( map { $_->id } @targets ), '' );
     is_deeply(
         $rows->(),
-        [ ( map { { value => $_->id, removable => 1 } } @targets ), { value => '', removable => 1 } ],
-        'entered links are followed by one removable blank row'
+        [ ( map { { value => $_->id, removable => 1 } } @targets ), { value => '', removable => 0 } ],
+        'entered links are followed by one blank row that cannot be removed'
     );
 }
 
