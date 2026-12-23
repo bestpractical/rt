@@ -1819,4 +1819,33 @@ diag "Assets widget on ticket create accepts repeated link args";
     }
 }
 
+diag "Add links rows after a queue change on ticket create";
+{
+    my @targets = RT::Test->create_tickets( { Queue => 'General' }, map { { Subject => "row target $_" } } 1 .. 2 );
+    my $rows    = sub {
+        return [
+            map {
+                {   value     => $_->at('.link-value')->attr('value'),
+                    removable => $_->at('.remove-link-row.invisible') ? 0 : 1,
+                }
+            } $m->dom->find('.add-links-section .add-link-row')->each
+        ];
+    };
+
+    my $url = $baseurl . '/Ticket/Create.html?Queue=1&QueueChanged=1&new-RefersTo=';
+    $m->get_ok( $url . '&new-RefersTo=' );
+    is_deeply(
+        $rows->(),
+        [ { value => '', removable => 0 }, { value => '', removable => 1 } ],
+        'two blank rows when no links were entered'
+    );
+
+    $m->get_ok( $url . join '&new-RefersTo=', ( map { $_->id } @targets ), '' );
+    is_deeply(
+        $rows->(),
+        [ ( map { { value => $_->id, removable => 1 } } @targets ), { value => '', removable => 1 } ],
+        'entered links are followed by one removable blank row'
+    );
+}
+
 done_testing;
