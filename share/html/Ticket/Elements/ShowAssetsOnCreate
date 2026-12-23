@@ -51,9 +51,9 @@ $ARGSRef
 </%args>
 <%init>
 my @linked_assets;
-foreach my $key ( map {+("new-$_", "$_-new")} keys %RT::Link::DIRMAP ) {
-    next unless $ARGSRef->{$key};
-    for my $linktext (grep $_, split ' ', $ARGSRef->{$key}) {
+my %links = ProcessLinksForCreate( ARGSRef => $ARGSRef );
+foreach my $targets ( values %links ) {
+    for my $linktext (@$targets) {
         my $uri = RT::URI->new( $session{'CurrentUser'} );
         next unless $uri->FromURI( $linktext );
         next unless $uri->IsLocal and $uri->Object and $uri->Object->id and $uri->Object->isa("RT::Asset");

@@ -64,9 +64,9 @@ $ARGSRef
 return 0 unless $Object && $Object->isa('RT::Queue');
 
 # Pre-populated link args (e.g. from cloning) may already point at assets.
-foreach my $key ( map { ( "new-$_", "$_-new" ) } keys %RT::Link::DIRMAP ) {
-    next unless $ARGSRef && $ARGSRef->{$key};
-    for my $linktext ( grep $_, split ' ', $ARGSRef->{$key} ) {
+my %links = ProcessLinksForCreate( ARGSRef => $ARGSRef );
+foreach my $targets ( values %links ) {
+    for my $linktext (@$targets) {
         my $uri = RT::URI->new( $session{'CurrentUser'} );
         next unless $uri->FromURI($linktext);
         return 1
