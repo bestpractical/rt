@@ -1800,4 +1800,23 @@ diag "A queue's LinksFormat entry sets the columns on its tickets' Links";
     ok( $m->login, 'logged in' );
 }
 
+diag "Assets widget on ticket create accepts repeated link args";
+{
+    my $catalog = create_catalog( Name => 'Create page assets' );
+    my @assets  = map { create_asset( Catalog => $catalog->id, Name => "create page asset $_" ) } 1 .. 2;
+
+    # The Add links rows submit one field each, blank rows included.
+    $m->get_ok( $baseurl . '/Ticket/Create.html?Queue=1&QueueChanged=1&new-RefersTo=&new-RefersTo=' );
+    $m->no_warnings_ok;
+    ok( !$m->dom->at('.ticket-assets'), 'no Assets widget when all link rows are blank' );
+
+    $m->get_ok( $baseurl
+            . '/Ticket/Create.html?Queue=1&QueueChanged=1&new-RefersTo='
+            . join( '&new-RefersTo=', ( map { 'asset:' . $_->id } @assets ), '' ) );
+    $m->no_warnings_ok;
+    for my $asset (@assets) {
+        ok( $m->dom->at( '.ticket-assets #asset-' . $asset->id ), 'Assets widget lists asset ' . $asset->id );
+    }
+}
+
 done_testing;
