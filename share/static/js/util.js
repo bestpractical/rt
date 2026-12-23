@@ -2337,7 +2337,9 @@ function initAddLinkRows(section) {
                 sel.removeAttribute('id');
                 sel.style.display = '';
             });
-            clone.querySelector('.remove-link-row').classList.remove('invisible');
+            // Only the trailing blank row has no remove icon, so there is always a row to add a link in.
+            last.querySelector('.remove-link-row').classList.remove('invisible');
+            clone.querySelector('.remove-link-row').classList.add('invisible');
             section.querySelector('.add-links-rows').appendChild(clone);
             clonedSelects.forEach(sel => initializeSelectElement(sel));
             bindRow(clone);
@@ -2360,9 +2362,7 @@ function initAddLinkRows(section) {
         }));
         row.querySelector('.remove-link-row').addEventListener('click', (e) => {
             e.preventDefault();
-            if (section.querySelectorAll('.add-link-row').length > 1) row.remove();
-            // Clearing the last row: also clear the hidden submit field so no stale value posts.
-            else { row.querySelector('.link-value').value = ''; syncSubmit(row); }
+            row.remove();
         });
     }
 

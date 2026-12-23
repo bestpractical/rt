@@ -69,7 +69,7 @@
     <input type="hidden" class="link-value-submit"<% $InitField ? qq[ name="$InitField"] : '' |n %> value="<% $submit_value %>" />
   </div>
   <div class="col-auto">
-    <a href="#" class="remove-link-row text-muted<% $First ? ' invisible' : '' %>" aria-label="<&|/l&>Remove row</&>"><% GetSVGImage(Name => 'close') |n %></a>
+    <a href="#" class="remove-link-row text-muted<% $Last ? ' invisible' : '' %>" aria-label="<&|/l&>Remove row</&>"><% GetSVGImage(Name => 'close') |n %></a>
   </div>
 </div>
 <%init>
@@ -177,7 +177,7 @@ elsif ( length $InitValue ) {
 </%init>
 <%args>
 $id
-$First          => 0
+$Last           => 0
 $InitField      => ''
 $InitValue      => ''
 $InitObjectType => ''
