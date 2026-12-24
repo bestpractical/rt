@@ -212,6 +212,15 @@ been moved to the .main-container element. If you've customized CSS styles
 targeting body with id like C<body#comp-Ticket-Display>, update them to
 C<.main-container#comp-Ticket-Display> or just C<#comp-Ticket-Display>.
 
+=item *
+
+RT 6.0.5 changed how HTML is converted to plain text, so that only text
+inside C<< <blockquote> >> gets ">" quote marks. As part of this,
+C<$RT::Interface::Email::BlockquoteDescriptor> and
+C<RT::Interface::Email::ConvertBlockquoteIndentsToQuotemarks> were removed.
+If you localized C<$BlockquoteDescriptor> to get text without quote marks,
+pass C<< Quote => 0 >> to C<RT::Interface::Email::ConvertHTMLToText> instead.
+
 =back
 
 =head1 DEPRECATED CODE
