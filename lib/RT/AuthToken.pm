@@ -281,6 +281,7 @@ sub IsToken {
 
     # If it's a new-style (>= RT 4.0) password, it starts with a '!'
     my (undef, $method, @rest) = split /!/, $stored;
+    $method //= '';
     if ($method eq "sha256") {
         my $digest = $self->_CryptToken_sha256_hex($value);
 
@@ -292,14 +293,14 @@ sub IsToken {
         return RT::Util::constant_time_eq( $digest, $rest[0] ) ? 1 : 0;
     }
     elsif ($method eq "bcrypt") {
-        if (RT::Util->can('constant_time_eq')) {
-            return 0 unless RT::Util::constant_time_eq(
-                $self->_CryptToken_bcrypt($value, @rest),
-                $stored,
-            );
-        } else {
-            return 0 unless $self->_CryptToken_bcrypt($value, @rest) eq $stored;
+        # A malformed stored value makes bcrypt or constant_time_eq die
+        my $crypted = @rest == 2 ? eval { $self->_CryptToken_bcrypt( $value, @rest ) } : undef;
+        unless ( defined $crypted && length $crypted == length $stored ) {
+            RT->Logger->warning( "Auth token #" . $self->Id . " has a malformed stored value" );
+            return 0;
         }
+        return 0 unless RT::Util::constant_time_eq( $crypted, $stored );
+
         # Upgrade to a larger number of rounds if necessary
         return 1 unless $rest[0] < RT->Config->Get('BcryptCost');
     }
