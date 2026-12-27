@@ -154,7 +154,7 @@ sub serialize {
     my $self = shift;
     my $collection = $self->collection;
     my @results;
-    my @fields = defined $self->request->param('fields') ? split(/,/, $self->request->param('fields')) : ();
+    my @fields = defined $self->request->param('fields') ? split(/,/, decode_utf8($self->request->param('fields'))) : ();
 
     while (my $item = $collection->Next) {
         my $result = $self->serialize_record( $item->UID );
@@ -186,7 +186,11 @@ sub serialize {
                 }
                 else {
                     my $field_result = $self->expand_field($item, $field);
-                    $result->{$field} = $field_result if defined $field_result;
+                    if ( $field =~ m/^CustomField\./ ) {
+                        push @{$result->{CustomFields}}, $field_result if defined $field_result;
+                    } else {
+                        $result->{$field} = $field_result if defined $field_result;
+                    }
                 }
             }
         }
