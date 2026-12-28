@@ -82,6 +82,7 @@ RT::Init();
 
 use RT::Migrate;
 use RT::Migrate::Serializer::JSON;
+use RT::Interface::CLI qw(DecodeArgs);
 use Getopt::Long;
 use Pod::Usage qw//;
 use Time::HiRes qw//;
@@ -144,6 +145,7 @@ if ( defined $OPT{'queues'} ) {
 elsif ( $OPT{'limit-queues'} ) {
     my @queue_ids;
 
+    DecodeArgs( @{ $OPT{'limit-queues'} } );
     for my $name ( split ',', join ',', @{ $OPT{'limit-queues'} } ) {
         $name =~ s/^\s+//;
         $name =~ s/\s+$//;

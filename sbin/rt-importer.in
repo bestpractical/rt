@@ -82,6 +82,7 @@ RT::Init();
 
 use RT::Migrate;
 use RT::Migrate::Importer::File;
+use RT::Interface::CLI qw(DecodeArgs);
 use Getopt::Long;
 use Pod::Usage qw//;
 use Time::HiRes qw//;
@@ -111,6 +112,8 @@ GetOptions(
 ) or Pod::Usage::pod2usage();
 
 Pod::Usage::pod2usage(-verbose => 1) if $OPT{help};
+
+DecodeArgs( $OPT{originalid} );
 
 Pod::Usage::pod2usage() unless @ARGV == 1;
 my ($dir) = @ARGV;
