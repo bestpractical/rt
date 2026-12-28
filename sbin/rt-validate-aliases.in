@@ -217,6 +217,10 @@ while (my $q = $queues->Next) {
 sub parse_lines {
     local @ARGV = @ARGV;
 
+    # Read bytes, also when PERL_UNICODE asks for another default
+    use open IN => ':raw';
+    binmode STDIN;
+
     my %aliases;
     my $line = "";
     for (<>) {
@@ -293,6 +297,8 @@ sub filter_mailgate {
         };
         warn "Failed to parse options for $address: $@" unless $ret;
         next unless %opts;
+
+        $opts{queue} = Encode::decode( 'UTF-8', $opts{queue} ) if defined $opts{queue};
 
         $data->{lc $address} = [$mailgate, \%opts, [@ARGV]];
     }

@@ -58,6 +58,10 @@ $m->callback( %ARGS, CallbackName => 'Pre' );
 use RT::Interface::Email;
 $r->content_type('text/plain; charset=utf-8');
 $m->error_format('text');
+
+# The message stays as raw bytes, but RT needs the queue name in characters
+$ARGS{queue} = Encode::decode( 'UTF-8', $ARGS{queue}, Encode::FB_PERLQQ ) if defined $ARGS{queue};
+
 my ( $status, $error, $Ticket ) = RT::Interface::Email::Gateway( \%ARGS );
 
 # Obscure the message to avoid any information disclosure unless

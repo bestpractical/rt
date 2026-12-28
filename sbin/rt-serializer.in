@@ -94,6 +94,7 @@ for my $class ( grep m{^RT/\w+\.pm$}, keys %INC ) {
 
 use RT::Migrate;
 use RT::Migrate::Serializer::File;
+use RT::Interface::CLI qw(DecodeArgs);
 use Getopt::Long;
 use Pod::Usage qw//;
 use Time::HiRes qw//;
@@ -162,6 +163,7 @@ $args{Page} = defined $OPT{page} ? $OPT{page} : 100;
 if ($OPT{'limit-queues'}) {
     my @queue_ids;
 
+    DecodeArgs( @{ $OPT{'limit-queues'} } );
     for my $name (split ',', join ',', @{ $OPT{'limit-queues'} }) {
         $name =~ s/^\s+//; $name =~ s/\s+$//;
         my $queue = RT::Queue->new(RT->SystemUser);
@@ -178,6 +180,7 @@ if ($OPT{'limit-queues'}) {
 if ($OPT{'limit-cfs'}) {
     my @cf_ids;
 
+    DecodeArgs( @{ $OPT{'limit-cfs'} } );
     for my $name (split ',', join ',', @{ $OPT{'limit-cfs'} }) {
         $name =~ s/^\s+//; $name =~ s/\s+$//;
 
