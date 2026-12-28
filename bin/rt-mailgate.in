@@ -178,6 +178,9 @@ sub setup_session {
             . ", but environment variable EXTENSION is also defined. The former is ignored.\n";
     }
 
+    # With PERL_UNICODE=A perl has decoded the arguments, but the page expects UTF-8
+    utf8::encode($_) for grep { defined and utf8::is_utf8($_) } values %post_params;
+
     # add ENV{'EXTENSION'} as X-RT-MailExtension to the message header
     if ( my $value = ( $ENV{'EXTENSION'} || $opts->{'extension'} ) ) {
 

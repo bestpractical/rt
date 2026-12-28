@@ -473,6 +473,24 @@ diag "Testing preservation of binary attachments";
     $m->no_warnings_ok;
 }
 
+diag "Non-ASCII queue name";
+{
+    my $queue = RT::Test->load_or_create_queue( Name => "Obs\x{142}uga" );
+    my $text  = "From: root\@localhost\nSubject: Non-ASCII queue name\n\nbody\n";
+
+    # With PERL_UNICODE=A perl decodes the arguments of rt-mailgate itself
+    for my $unicode ( '', 'A' ) {
+        local $ENV{PERL_UNICODE} = $unicode if $unicode;
+        my ( $status, $id )
+            = RT::Test->send_via_mailgate_and_http( $text, queue => Encode::encode( "UTF-8", $queue->Name ) );
+        is( $status >> 8, 0, "The mail gateway exited normally" );
+
+        my $tick = RT::Test->last_ticket;
+        is( $tick->Id,    $id,        "created ticket" );
+        is( $tick->Queue, $queue->Id, "in the queue with the non-ASCII name" );
+    }
+}
+
 diag "Simple I18N testing";
 {
     my $text = <<EOF;
