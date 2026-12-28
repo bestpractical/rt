@@ -105,6 +105,7 @@ BEGIN { # BEGIN RT CMD BOILERPLATE
 
 use Getopt::Long qw(GetOptions);
 Getopt::Long::Configure( "pass_through" );
+use RT::Interface::CLI qw(DecodeArgs);
 
 our $cmd = 'usage';
 our $opts = {};
@@ -166,6 +167,8 @@ sub usage {
     require Pod::Usage;
     Pod::Usage::pod2usage({ verbose => 2 });
 }
+
+DecodeArgs(@ARGV);
 
 my $help;
 if ( GetOptions( 'help|h' => \$help ) && $help ) {

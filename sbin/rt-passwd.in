@@ -72,6 +72,7 @@ use RT::User;
 use Getopt::Long qw/GetOptions/;
 use Term::ReadKey;
 use Pod::Usage qw/pod2usage/;
+use RT::Interface::CLI qw(DecodeArgs);
 
 RT::Init();
 
@@ -84,6 +85,7 @@ GetOptions(
 Pod::Usage::pod2usage(-exitval=> 0, -verbose => 1) if $help;
 Pod::Usage::pod2usage(-exitval=> 0, -verbose => 0) unless $#ARGV+1 == 1;
 
+DecodeArgs(@ARGV);
 my $uid = $ARGV[0];
 
 my $user = RT::User->new( RT->SystemUser );

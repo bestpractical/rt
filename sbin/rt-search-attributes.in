@@ -68,7 +68,9 @@ BEGIN { # BEGIN RT CMD BOILERPLATE
 
 my %args;
 use Getopt::Long;
+use RT::Interface::CLI qw(DecodeArgs);
 GetOptions( \%args, 'help|h', 'content|c' );
+DecodeArgs(@ARGV);
 
 my ($name, $search) = @ARGV;
 
