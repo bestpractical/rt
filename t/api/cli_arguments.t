@@ -49,6 +49,26 @@ diag "rt-search-attributes";
 
 my $dir = File::Temp->newdir;
 
+diag "rt-validate-aliases";
+{
+    # The queue name comes from the aliases file here
+    open my $fh, '>', "$dir/aliases" or die $!;
+    print $fh qq{obsluga: "|$RT::BinPath/rt-mailgate --queue '$encoded' --action correspond --url http://localhost/"\n};
+    close $fh;
+
+    # PERL_UNICODE=D makes perl decode the files it reads
+    for my $unicode ( '', 'D' ) {
+        local $ENV{PERL_UNICODE} = $unicode if $unicode;
+        my $output = run_script( 'rt-validate-aliases', "$dir/aliases" );
+        like( $output, qr/CorrespondAddress not set on $encoded, but in aliases as obsluga/, 'found the queue of the alias' );
+    }
+
+    my ( $ok, $msg ) = $queue->SetCorrespondAddress('obsluga@example.com');
+    ok( $ok, $msg );
+    my $output = run_script( 'rt-validate-aliases', "$dir/aliases" );
+    unlike( $output, qr/points to queue/, 'the alias matches the address of the queue' );
+}
+
 diag "rt-dump-initialdata";
 {
     my $output = run_script( 'rt-dump-initialdata', '--directory', "$dir/initialdata", '--limit-queues', $encoded );
