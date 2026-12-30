@@ -63,6 +63,17 @@ my $search_id = $args->{'SavedSearchLoad'} || $args->{'SavedChartSearchId'};
 if ( $search_id && $search_id ne 'new' ) {
     my $search = RT::SavedSearch->new( $session{'CurrentUser'} );
     $search->Load($search_id);
+
+    my $error
+        = !$search->Id                ? loc( 'Can not load saved search "[_1]"', $search_id )
+        : !$search->CurrentUserCanSee ? loc("No permission to load search")
+        :                               undef;
+    if ($error) {
+        $self->{SearchId} = 'new';
+        delete $args->{$_} for qw/SavedSearchLoad SavedChartSearchId/;
+        return ( @actions, $error );
+    }
+
     # We have a $search and now; import the others
     $self->{SearchId} = $search_id;
     $self->{CurrentSearch}{Object} = $search;
