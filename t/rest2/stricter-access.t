@@ -297,7 +297,10 @@ push @tests, sub {
         is_deeply( [ map { $_->{Type} } @$items ], ['Create'], 'only the create transaction is listed' );
         ok( !exists $items->[0]{TimeTaken}, 'TimeTaken is not returned' );
 
-        for my $predicate ( 'TimeTaken < 20', 'TicketTimeWorked < 20' ) {
+        for my $predicate (
+            'TimeTaken < 20', 'TicketTimeWorked < 20', "TimeWorker = 'root'", "TimeWorkedDate < '2000-01-01'"
+            )
+        {
             $items = $search->( query => "$query AND $predicate" );
             is_deeply( [ map { $_->{id} } @$items ], [ $ticket->Transactions->First->id ],
                 "'$predicate' does not narrow the result set" );

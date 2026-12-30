@@ -402,7 +402,7 @@ diag "Forward only tickets and transactions the current user can see" if $ENV{TE
             $agent->get_ok( $baseurl . '/Ticket/Forward.html?id=' . $open_ticket->id . '&QuoteTransaction=' . $txn->id );
             ok( !$agent->form_name('ForwardMessage'), 'no forward form' );
             $agent->warning_like( qr/Permission Denied/, 'access denied' );
-            $agent->content_contains( 'Permission Denied', 'got Permission Denied instead of the forward form' );
+            $agent->text_contains( 'Permission Denied', 'got Permission Denied instead of the forward form' );
 
             my @mails = RT::Test->fetch_caught_mails;
             is( scalar @mails, 0, 'no mail was sent' );
@@ -433,7 +433,7 @@ diag "Forward only tickets and transactions the current user can see" if $ENV{TE
         $agent->get_ok( $baseurl . '/Ticket/Forward.html?id=' . $noshow_ticket->id );
         ok( !$agent->form_name('ForwardMessage'), 'no forward form' );
         $agent->warning_like( qr/Permission Denied/, 'access denied' );
-        $agent->content_contains( 'Permission Denied', 'got Permission Denied instead of the forward form' );
+        $agent->text_contains( 'Permission Denied', 'got Permission Denied instead of the forward form' );
 
         my @mails = RT::Test->fetch_caught_mails;
         is( scalar @mails, 0, 'no mail was sent' );

@@ -438,4 +438,43 @@ diag "Test owner change on queue change";
     is( $ticket->Owner, $alice->Id, 'Ticket owner did not change after queue change' );
 }
 
+diag 'Ticket Description is scrubbed on save';
+{
+    my $queue = RT::Test->load_or_create_queue( Name => 'General' );
+    ok( $queue && $queue->Id, 'loaded or created queue' );
+
+    my $ticket = RT::Ticket->new( RT->SystemUser );
+    my ( $id, undef, $msg ) = $ticket->Create(
+        Queue       => $queue->Id,
+        Subject     => 'Description scrub on create',
+        Description => '<p>Hello</p><img src="cid:foo" onerror="alert(1)">',
+    );
+    ok( $id, "created ticket #$id: $msg" );
+
+    is( $ticket->Description, '<p>Hello</p><img src="cid:foo">',
+        'Create dropped the event handler and kept the rest of the markup' );
+
+    my ( $ret, $set_msg ) = $ticket->SetDescription('<div>Updated</div><script>alert(1)</script>');
+    ok( $ret, "set description: $set_msg" );
+    is( $ticket->Description, '<div>Updated</div>',
+        'SetDescription dropped the script element and kept the rest of the markup' );
+
+    my $txns = $ticket->Transactions;
+    $txns->Limit( FIELD => 'Type',  VALUE => 'Set' );
+    $txns->Limit( FIELD => 'Field', VALUE => 'Description' );
+    is( $txns->Count, 1, 'exactly one Description transaction' );
+
+    my $txn = $txns->First;
+    is( $txn->OldValue, '<p>Hello</p><img src="cid:foo">',
+        'transaction OldValue holds the scrubbed previous description' );
+    is( $txn->NewValue, '<div>Updated</div>',
+        'transaction NewValue holds the scrubbed new description' );
+
+    # An unset description must stay unset rather than becoming an empty string.
+    my $no_desc = RT::Ticket->new( RT->SystemUser );
+    my ($no_desc_id) = $no_desc->Create( Queue => $queue->Id, Subject => 'No description' );
+    ok( $no_desc_id, "created ticket #$no_desc_id without a description" );
+    is( $no_desc->Description, undef, 'description is unset' );
+}
+
 done_testing;

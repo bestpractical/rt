@@ -331,6 +331,33 @@ diag 'Article topic names in the article chooser are escaped';
     ok( $m->dom->at($option), 'ticket update page renders the topic chooser' );
     $m->dom_attr_is( $option, 'value', $topic->id, 'topic option value is the topic id' );
     $m->dom_text_is( $option, $topic->Name, 'topic name is rendered as text' );
+
+    diag 'Article choosers auto submit through the built-in handler only';
+
+    my %chooser = (
+        'article chooser'       => 'select#select-article',
+        'topic chooser'         => 'select[name="Articles-Include-Topic"]',
+        'topic article chooser' => 'select[name="IncludeArticleId"]:not(#select-article)',
+    );
+
+    my $update_url = $url . '/Ticket/Update.html?Action=Respond&id=' . $topic_ticket->Id
+        . '&Articles-Include-Topic=' . $topic->Id;
+
+    # An attribute breakout is covered too, as the second value closes the onchange.
+    for my $action ( undef, "alert('AUTO_SUBMIT_CANARY')", q{x" onmouseover="alert('AUTO_SUBMIT_CANARY')} ) {
+        my $uri = URI->new($update_url);
+        $uri->query_form( $uri->query_form, ArticleAutoSubmitAction => $action ) if defined $action;
+        $m->get_ok($uri);
+
+        for my $name ( sort keys %chooser ) {
+            my $select = $m->dom->at( $chooser{$name} );
+            ok( $select, "ticket update page renders the $name" );
+            is( $select->attr('onchange'), 'articleAutoSubmit(this)', "$name onchange is the built-in action" );
+            is( $select->attr('onmouseover'), undef, "$name has no injected attribute" );
+        }
+        unlike( $m->dom->at('div.articles-select-article'), qr/AUTO_SUBMIT_CANARY/,
+            'no request-supplied action reaches the article choosers' );
+    }
 }
 
 done_testing;

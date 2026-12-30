@@ -597,4 +597,40 @@ sub no_probe {
         "$what leaves no javascript: URL in the page" );
 }
 
+diag 'Description changes are shown in history scrubbed';
+{
+    my $ticket = RT::Ticket->new( RT->SystemUser );
+    my ($id) = $ticket->Create(
+        Queue       => $queue->Id,
+        Subject     => 'Description history rendering',
+        Description => '<p>Original</p>',
+    );
+    ok( $id, "created ticket #$id" );
+
+    my ( $ret, $msg ) = $ticket->SetDescription('<p>Updated</p><img src="x" onerror="console.log(1)">');
+    ok( $ret, "changed the description: $msg" );
+
+    my $txns = $ticket->Transactions;
+    $txns->Limit( FIELD => 'Type',  VALUE => 'Set' );
+    $txns->Limit( FIELD => 'Field', VALUE => 'Description' );
+    is( $txns->Count, 1, 'exactly one Description transaction' );
+
+    my $txn = $txns->First;
+
+    $m->get_ok( $baseurl . "/Views/Ticket/Widgets/Display/History?id=$id" );
+
+    my $details = $m->dom->at( 'div#txn-' . $txn->Id . '-details' );
+    ok( $details, 'found the details block for the Description transaction' );
+
+    # The block holds a From row, a To row, and a placeholder row the Changes diff
+    # is loaded into, so key the values by their label rather than by position.
+    my %value_for = map { $_->at('div.label')->text =~ s/:\s*$//r => $_->at('div.value')->content }
+        $details->find('div.row')->each;
+
+    is( $value_for{From}, '<p>Original</p>',     'From value is the scrubbed previous description' );
+    is( $value_for{To},   '<p>Updated</p><img>', 'To value is the scrubbed new description' );
+
+    unlike( $details->to_string, qr/onerror/, 'no event handler attribute reaches the rendered history' );
+}
+
 done_testing;

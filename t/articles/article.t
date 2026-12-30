@@ -357,4 +357,99 @@ ok ($trans->Field eq 'Summary', "it is about setting the Summary");
 is  ($trans->NewValue , 'testFoo', "The new content is 'foo'");
 is ($trans->OldValue,$s, "the old value was preserved");
 
+diag "Article template code and DisallowExecuteCode";
+{
+    my $code_cf = RT::CustomField->new( RT->SystemUser );
+    ( $val, $msg ) = $code_cf->Create(
+        Name       => 'Article Template Content-' . $$,
+        LookupType => RT::Article->CustomFieldLookupType,
+        Type       => 'Text',
+    );
+    ok( $val, $msg );
+    ( $val, $msg ) = $code_cf->AddToObject($class);
+    ok( $val, $msg );
+
+    my $cf_arg = 'CustomField-' . $code_cf->Id;
+    my $code   = 'value: {2 + 3}';
+
+    is( RT::Article->ContentHasTemplateCode($code), 1, 'content with a code block is code' );
+    is( RT::Article->ContentHasTemplateCode('value: 5'), 0, 'plain content is not code' );
+    is( RT::Article->ContentHasTemplateCode('an unbalanced { brace'), 1, 'an unbalanced open brace is code' );
+    is( RT::Article->ContentHasTemplateCode('an unbalanced } brace'), 1, 'an unbalanced close brace is code' );
+
+    # The HTML editor and the HTML scrubber encode the code in HTML CFs, and
+    # ParseTemplate decodes it again before running it
+    is( RT::Article->ContentHasTemplateCode('<p>id: {$Ticket-&gt;Id}</p>'),
+        1, 'HTML encoded code is code' );
+
+    # Escaped braces leave nothing for Text::Template to run
+    is( RT::Article->ContentHasTemplateCode('id: &#123;$Ticket-&gt;Id&#125;'),
+        0, 'content with no unescaped braces is not code' );
+
+    RT->Config->Set( EnableArticleTemplates => 1 );
+
+    my $allowed = RT::Article->new($user);
+    ( $val, $msg ) = $allowed->Create(
+        Class   => $CLASS,
+        Name    => 'code allowed ' . $$,
+        $cf_arg => $code,
+    );
+    ok( $val, $msg );
+    is( $allowed->FirstCustomFieldValue( $code_cf->Id ),
+        $code, 'code stored when DisallowExecuteCode is not set' );
+    is( ( $allowed->ParseTemplate($code) )[0], 'value: 5', 'stored code is run as a template' );
+
+    RT->Config->Set( DisallowExecuteCode => 1 );
+
+    my $rejected = RT::Article->new($user);
+    ( $val, $msg ) = $rejected->Create(
+        Class   => $CLASS,
+        Name    => 'code rejected ' . $$,
+        $cf_arg => $code,
+    );
+    ok( !$val, "Create with code is rejected: $msg" );
+
+    my $denied = RT::Article->new($user);
+    ( $val, $msg ) = $denied->Create(
+        Class   => $CLASS,
+        Name    => 'code denied ' . $$,
+        $cf_arg => 'value: 5',
+    );
+    ok( $val, "Create without code still succeeds: $msg" );
+
+    ( $val, $msg ) = $denied->AddCustomFieldValue( Field => $code_cf->Id, Value => $code );
+    ok( !$val, "AddCustomFieldValue with code is rejected: $msg" );
+    is( $denied->FirstCustomFieldValue( $code_cf->Id ),
+        'value: 5', 'the stored value is unchanged' );
+
+    ( $val, $msg ) = $denied->AddCustomFieldValue( Field => $code_cf->Id, Value => 'value: 6' );
+    ok( $val, "AddCustomFieldValue without code still succeeds: $msg" );
+    is( $denied->FirstCustomFieldValue( $code_cf->Id ), 'value: 6', 'the new value is stored' );
+
+    my $multi_cf = RT::CustomField->new( RT->SystemUser );
+    ( $val, $msg ) = $multi_cf->Create(
+        Name       => 'Article Template Multiple-' . $$,
+        LookupType => RT::Article->CustomFieldLookupType,
+        Type       => 'FreeformMultiple',
+    );
+    ok( $val, $msg );
+    ( $val, $msg ) = $multi_cf->AddToObject($class);
+    ok( $val, $msg );
+
+    ( $val, $msg ) = $denied->AddCustomFieldValue( Field => $multi_cf->Id, Value => 'value: {2 + q(' );
+    ok( !$val, "AddCustomFieldValue with the start of a code block is rejected: $msg" );
+    ( $val, $msg ) = $denied->AddCustomFieldValue( Field => $multi_cf->Id, Value => ') + 3}' );
+    ok( !$val, "AddCustomFieldValue with the end of a code block is rejected: $msg" );
+    is( $denied->CustomFieldValues( $multi_cf->Id )->Count, 0, 'no values are stored' );
+
+    # With the feature off nothing parses article content, so braces are just text
+    RT->Config->Set( EnableArticleTemplates => 0 );
+
+    ( $val, $msg ) = $denied->AddCustomFieldValue( Field => $code_cf->Id, Value => $code );
+    ok( $val, "code is stored when article templates are disabled: $msg" );
+    is( $denied->FirstCustomFieldValue( $code_cf->Id ), $code, 'the code content is stored' );
+
+    RT->Config->Set( DisallowExecuteCode => 0 );
+}
+
 done_testing();

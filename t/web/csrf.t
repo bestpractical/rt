@@ -383,7 +383,7 @@ isnt( $m->title // '', 'Possible cross-site request forgery', 'chart link with P
 my $root = RT::CurrentUser->new;
 $root->Load('root');
 
-my $saved_search_id;
+my %saved_search_id;
 for my $type (qw/Ticket Chart Graph/) {
     my $search = RT::SavedSearch->new($root);
     my ( $ok, $msg ) = $search->Create(
@@ -393,7 +393,7 @@ for my $type (qw/Ticket Chart Graph/) {
         Content     => { Query => 'id > 0', Format => $long_format },
     );
     ok( $ok, "created $type saved search: $msg" );
-    $saved_search_id = $search->Id;
+    $saved_search_id{$type} = $search->Id;
 
     my $saved = RT::Shortener->new( RT->SystemUser );
     my ($sok) = $saved->LoadOrCreate( Content => 'SavedSearchId=' . $search->id, Permanent => 1 );
@@ -408,11 +408,20 @@ my @effectful     = (
     '/Prefs/SearchOptions.html?SavePreferences=1&Format=' . uri_escape($tamper_format),
     '/Prefs/SearchOptions.html?Reset=1',
     '/Prefs/MyRT.html?UpdateSummaryRows=1&SummaryRows=1',
-    '/Search/Build.html?SavedSearchSave=1&SavedSearchDescription=x&Query=' . uri_escape('id > 0'),
-    "/Search/Build.html?SavedSearchDelete=1&SavedSearchLoad=$saved_search_id",
-    '/Search/Chart.html?SavedSearchSave=1&SavedSearchDescription=x&Query=' . uri_escape('id > 0'),
-    '/Search/Build.html?Page=2&SavedSearchSave=1&SavedSearchDescription=x&Query=' . uri_escape('id > 0'),
+    "/Search/Build.html?SavedSearchSave=1&SavedSearchId=$saved_search_id{Ticket}&SavedSearchName=renamed",
+    "/Search/Chart.html?SavedSearchDelete=1&SavedSearchLoad=$saved_search_id{Chart}",
+    '/Search/Chart.html?SavedSearchSave=1&SavedSearchName=x&SavedSearchOwner=' . $root->PrincipalId
+        . '&Query=' . uri_escape('id > 0'),
+    "/Search/Build.html?Page=2&SavedSearchSave=1&SavedSearchId=$saved_search_id{Ticket}&SavedSearchName=renamed",
 );
+
+my $saved_search_states = sub {
+    my $searches = RT::SavedSearches->new( RT->SystemUser );
+    $searches->FindAllRows;
+    $searches->UnLimit;
+    return [ sort map { join ' ', $_->Id, $_->Name, $_->Disabled } @{ $searches->ItemsArrayRef } ];
+};
+my $saved_searches = $saved_search_states->();
 
 for my $url (@effectful) {
     $m->add_header( Referer => undef );
@@ -422,6 +431,7 @@ for my $url (@effectful) {
 
 my $display = $root->UserObj->Preferences('SearchDisplay') || {};
 isnt( $display->{Format} // '', $tamper_format, 'search display preferences not rewritten' );
+is_deeply( $saved_search_states->(), $saved_searches, 'saved searches not created, renamed, or deleted' );
 
 $m->add_header( Referer => undef );
 $m->get_ok( '/Search/Results.html?Query=' . uri_escape('id > 0') . '&Format=' . uri_escape($tamper_format) );

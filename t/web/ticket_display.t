@@ -166,4 +166,89 @@ for my $page (qw(/Ticket/History.html /Ticket/ModifyAll.html /Ticket/ModifyPeopl
         for @hidden_addresses;
 }
 
+diag 'The inline edit views require ShowTicket';
+
+# 6.0 replaced Modify.html, ModifyDates.html and ModifyLinks.html with inline
+# editing, served from /Views. A user who can see the ticket gets the same
+# views with the ticket data in them, so the denials below are not vacuous.
+my $seer = RT::Test->load_or_create_user(
+    Name     => 'seer',
+    Password => 'password',
+);
+ok( $seer && $seer->Id, 'created a user who can see the ticket' );
+ok( $seer->PrincipalObj->GrantRight( Object => $watcher_queue, Right => $_ ), "granted the seer $_" )
+    for qw(ShowTicket SeeQueue);
+
+my $seer_m = RT::Test::Web->new;
+ok( $seer_m->login( 'seer', 'password' ), 'logged in as the seer' );
+
+my $id    = $ticket->Id;
+my %views = (
+    "/Views/Ticket/Widgets/Display/People?id=$id"                   => [ 'hidden-role-member', 'hidden-owner' ],
+    "/Views/Ticket/EditPeopleInline?id=$id"                         => [ 'hidden-role-member', 'hidden-owner' ],
+    "/Views/Ticket/ShowPeople?id=$id"                               => [ 'hidden-role-member', 'hidden-owner' ],
+    "/Views/Ticket/EditBasics?id=$id"                               => [ 'hidden-role-member', 'hidden-owner' ],
+    "/Views/Ticket/Widgets/Update/Basics?id=$id"                    => [ 'hidden-role-member', 'hidden-owner' ],
+    "/Views/Ticket/EditDates?id=$id"                                => [],
+    "/Views/Ticket/Widgets/Display/Links?id=$id"                    => [],
+    "/Views/Component/EditLinks?ObjectType=RT::Ticket&ObjectId=$id" => [],
+);
+
+for my $view ( sort keys %views ) {
+    $seer_m->get_ok( $view, "the seer can load $view" );
+    $seer_m->content_contains( $_, "$view shows the seer $_" ) for @{ $views{$view} };
+
+    $m->get($view);
+    is( $m->status, HTTP::Status::HTTP_FORBIDDEN, "$view denies a replier without ShowTicket" );
+    $m->content_contains( 'Permission Denied', "$view explains why" );
+    $m->warning_like( qr/Permission Denied/, "$view logged the denial" );
+    $m->content_lacks( $_, "$view does not disclose $_" )
+        for 'hidden watchers', 'hidden-role-member', 'hidden-owner', @hidden_addresses;
+}
+
+diag 'The calendar event popup requires ShowTicket';
+
+# The popup names a reminder's ticket too, so a reminder the replier can see
+# may identify a ticket they can't, but not show its subject.
+my $visible_queue = RT::Test->load_or_create_queue( Name => 'Visible Reminders' );
+ok( $visible_queue && $visible_queue->Id, 'created a queue the replier can see' );
+ok( $_->[0]->PrincipalObj->GrantRight( Object => $visible_queue, Right => $_->[1] ),
+    "granted @{[ $_->[0]->Name ]} $_->[1] on the visible queue" )
+    for map { my $user = $_; map { [ $user, $_ ] } qw(ShowTicket SeeQueue) } $replier, $seer;
+
+my ( $reminder_id, $reminder_msg ) = $ticket->Reminders->Add( Subject => 'visible reminder' );
+ok( $reminder_id, "added a reminder: $reminder_msg" );
+my $reminder = RT::Ticket->new( RT->SystemUser );
+$reminder->Load($reminder_id);
+( $ret, $msg ) = $reminder->SetQueue( $visible_queue->Id );
+ok( $ret, "moved the reminder to the visible queue: $msg" );
+
+my $reminder_as_replier = RT::Ticket->new( RT::CurrentUser->new($replier) );
+$reminder_as_replier->Load($reminder_id);
+ok( $reminder_as_replier->CurrentUserCanSee, 'the replier can see the reminder' );
+
+my $popup = "/Helpers/CalendarEventInfo?event=ticket-$id";
+$seer_m->get_ok( $popup, 'the seer can load the ticket popup' );
+$seer_m->content_contains( $_, "the ticket popup shows the seer $_" )
+    for 'hidden watchers', 'hidden-owner', 'hidden-requestor@example.com';
+
+$m->get($popup);
+is( $m->status, HTTP::Status::HTTP_FORBIDDEN, 'the ticket popup denies a replier without ShowTicket' );
+$m->warning_like( qr/Permission Denied/, 'the ticket popup logged the denial' );
+$m->content_lacks( $_, "the ticket popup does not disclose $_" )
+    for 'hidden watchers', 'hidden-owner', @hidden_addresses;
+
+# A reminder's popup shows the reminder's own columns, and only the subject
+# of its ticket.
+$popup = "/Helpers/CalendarEventInfo?event=reminder-$reminder_id";
+$seer_m->get_ok( $popup, 'the seer can load the reminder popup' );
+$seer_m->text_contains( 'visible reminder (hidden watchers)',
+    'the reminder popup shows the seer the subject of its ticket' );
+
+$m->get_ok( $popup, 'the replier can load the reminder popup' );
+$m->text_contains( "visible reminder (#$id)",
+    'the reminder popup identifies the ticket the replier cannot see by id' );
+$m->content_lacks( $_, "the reminder popup does not disclose $_" )
+    for 'hidden watchers', 'hidden-owner', @hidden_addresses;
+
 done_testing();

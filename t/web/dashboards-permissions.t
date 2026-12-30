@@ -203,4 +203,122 @@ $menu_m->content_lacks( 'Dashboards/' . $personal->id . '/', 'with no name in th
 $menu_m->next_warning_like( qr/tried to load container user/, "refusing bob's dashboard is logged" )
     for 1 .. 6;
 
+diag 'A dashboard may only be moved to a container the user could have created it in';
+{
+    my $mover        = RT::Test->load_or_create_user( Name => 'mover',        Password => 'password' );
+    my $mover_victim = RT::Test->load_or_create_user( Name => 'mover-victim', Password => 'password' );
+
+    # Deliberately withheld: AdminDashboard, which gates the system container.
+    for my $user ( $mover, $mover_victim ) {
+        ok( $user->PrincipalObj->GrantRight( Object => RT->System, Right => $_ ), 'granted ' . $user->Name . " $_" )
+            for qw/SeeOwnDashboard AdminOwnDashboard SeeDashboard SeeGroupDashboard/;
+    }
+
+    my $outsiders = RT::Group->new( RT->SystemUser );
+    my ( $ok, $msg ) = $outsiders->CreateUserDefinedGroup( Name => 'Move outsiders' );
+    ok( $ok, "created a group the mover does not belong to: $msg" );
+    ok( $outsiders->AddMember( $mover_victim->PrincipalId ), 'victim is a member' );
+
+    my $insiders = RT::Group->new( RT->SystemUser );
+    ( $ok, $msg ) = $insiders->CreateUserDefinedGroup( Name => 'Move insiders' );
+    ok( $ok, "created a group the mover does belong to: $msg" );
+    ok( $insiders->AddMember( $mover->PrincipalId ), 'mover is a member' );
+
+    # On this group only, so the system container stays out of reach
+    ok( $mover->PrincipalObj->GrantRight( Object => $insiders, Right => 'AdminGroupDashboard' ),
+        'granted mover AdminGroupDashboard on that group' );
+
+    my $mover_cu = RT::CurrentUser->new($mover);
+    my $mine     = $mover->PrincipalId;
+    my $theirs   = $mover_victim->PrincipalId;
+    my $outside  = $outsiders->PrincipalId;
+    my $inside   = $insiders->PrincipalId;
+    my $system   = RT->System->Id;
+
+    my $principal_of = sub {
+        my $record = RT::Dashboard->new( RT->SystemUser );
+        $record->Load(shift);
+        return $record->__Value('PrincipalId');
+    };
+
+    my $create = sub {
+        my ( $principal, $name ) = @_;
+        my $record = RT::Dashboard->new($mover_cu);
+        my ( $ok, $msg ) = $record->Create( Name => $name, PrincipalId => $principal );
+        return ( $record, $ok, $msg );
+    };
+
+    my $n = 0;
+    for my $principal ( $system, $theirs, $outside ) {
+        my ( undef, $direct, $direct_msg ) = $create->( $principal, 'Direct' . $n );
+        ok( !$direct, "cannot create a dashboard under principal $principal: $direct_msg" );
+
+        my ( $record, $ok, $msg ) = $create->( $mine, 'Mine' . $n++ );
+        ok( $ok, "created a personal dashboard: $msg" );
+
+        my ( $moved, $moved_msg ) = $record->SetPrincipalId($principal);
+        ok( !$moved, "cannot move a dashboard to principal $principal: $moved_msg" );
+        is( $principal_of->( $record->Id ), $mine, "the dashboard is still under $mine" );
+    }
+
+    my $record;
+    ( $record, $ok, $msg ) = $create->( $mine, 'Movable' );
+    ok( $ok, "created a personal dashboard: $msg" );
+
+    my ( $moved, $moved_msg ) = $record->SetPrincipalId($inside);
+    ok( $moved, "moved a dashboard into a group the user may create in: $moved_msg" );
+    is( $principal_of->( $record->Id ), $inside, "the dashboard is under $inside" );
+    is( $record->PrincipalObj->Id,       $inside, "and the loaded dashboard knows where it went" );
+
+    my ( $back, $back_msg ) = $record->SetPrincipalId($mine);
+    ok( $back, "and back to the user's own container: $back_msg" );
+    is( $principal_of->( $record->Id ), $mine, "the dashboard is back under $mine" );
+
+    my ( $renamed, $renamed_msg ) = $record->SetName('Renamed');
+    ok( $renamed, "renaming without moving still works: $renamed_msg" );
+
+    my ( undef, $taken, $taken_msg ) = $create->( $inside, 'Renamed' );
+    ok( $taken, "created a group dashboard of the same name: $taken_msg" );
+
+    my ( $dup, $dup_msg ) = $record->SetPrincipalId($inside);
+    ok( !$dup, "cannot move the dashboard onto a name already taken there: $dup_msg" );
+    is( $dup_msg, 'Name in use', 'refused over the name, not the rights' );
+    is( $principal_of->( $record->Id ), $mine, "the dashboard is still under $mine" );
+
+    # RT_System is exempt when moving, as it already is when creating
+    my $system_made = RT::Dashboard->new( RT->SystemUser );
+    ( $ok, $msg ) = $system_made->Create( Name => 'System made', PrincipalId => $theirs );
+    ok( $ok, "system user created a dashboard under $theirs: $msg" );
+
+    ( $moved, $moved_msg ) = $system_made->SetPrincipalId($outside);
+    ok( $moved, "system user moved it to $outside: $moved_msg" );
+    is( $principal_of->( $system_made->Id ), $outside, "the dashboard is under $outside" );
+
+    my $mover_m = RT::Test::Web->new;
+    ok( $mover_m->login( 'mover', 'password' ), 'mover logged in' );
+
+    # A logged-in user submitting RT's own form sends RT's own Referer, so the CSRF
+    # heuristics never see these requests
+    $mover_m->add_header( Referer => $baseurl );
+
+    $mover_m->get_ok( $baseurl . '/Dashboards/Modify.html?Create=1' );
+    $mover_m->submit_form_ok(
+        {   form_name => 'ModifyDashboard',
+            fields    => { Name => 'Web dashboard' },
+            button    => 'Save',
+        },
+        'created a dashboard through the web UI'
+    );
+
+    my ($id) = $mover_m->content =~ /name="id" value="(\d+)"/;
+    ok( $id, "web dashboard id is $id" );
+    is( $principal_of->($id), $mine, "dashboard $id starts under $mine" );
+
+    for my $principal ( $system, $theirs, $outside ) {
+        $mover_m->get_ok( $baseurl . "/Dashboards/Modify.html?id=$id&Save=1&Name=Web+dashboard&PrincipalId=$principal" );
+        $mover_m->text_contains( 'Permission Denied', "the move to principal $principal was refused" );
+        is( $principal_of->($id), $mine, "dashboard $id is still under $mine" );
+    }
+}
+
 done_testing;

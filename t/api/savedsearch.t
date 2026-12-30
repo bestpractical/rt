@@ -150,6 +150,77 @@ my ($delete_ok, $delete_msg) = $loadedsearch1->DeleteOption('Test');
 ok( $delete_ok, $delete_msg);
 is($loadedsearch1->GetOption('Test'), undef, "Test option is deleted");
 
+# Options that are rendered into markup or client-side syntax are limited to
+# the values RT offers for them.
+my %invalid = (
+    SearchRefreshInterval => '10s[alert(1)], click',
+    SearchDisplayMode     => 'Calendar"><script>alert(1)</script>',
+    CalendarColorMode     => 'status; alert(1)',
+);
+
+diag('Test option validation');
+{
+    for my $option ( sort keys %invalid ) {
+        ok( !$loadedsearch1->ValidateOption( $option, $invalid{$option} ),
+            "$option rejects a value RT does not offer" );
+
+        my ( $ok, $msg ) = $loadedsearch1->SetOption( $option, $invalid{$option} );
+        ok( !$ok, "SetOption refused $option" );
+        is( $msg, "Invalid value for $option", "SetOption explained why for $option" );
+        is( $loadedsearch1->GetOption($option), undef, "$option was not stored" );
+    }
+
+    my %valid = (
+        SearchRefreshInterval => 120,
+        SearchDisplayMode     => 'Calendar',
+        CalendarColorMode     => 'status',
+    );
+
+    for my $option ( sort keys %valid ) {
+        ok( $loadedsearch1->ValidateOption( $option, $valid{$option} ),
+            "$option accepts a value RT offers" );
+
+        my ( $ok, $msg ) = $loadedsearch1->SetOption( $option, $valid{$option} );
+        ok( $ok, "SetOption stored $option" );
+        is( $loadedsearch1->GetOption($option), $valid{$option}, "Got $option back" );
+    }
+
+    # -1 is how the form says "no refresh", so it has to be storable.
+    my ( $off_ok ) = $loadedsearch1->SetOption( SearchRefreshInterval => -1 );
+    ok( $off_ok, 'A refresh interval of -1 is stored' );
+    is( $loadedsearch1->GetOption('SearchRefreshInterval'), -1, 'Got -1 back' );
+
+    # Setting several at once rejects the whole call rather than storing part.
+    my ( $pair_ok, $pair_msg ) = $loadedsearch1->SetOption(
+        CalendarColorMode     => 'date',
+        SearchRefreshInterval => '10s[alert(1)]',
+    );
+    ok( !$pair_ok, 'SetOption refused a batch containing an invalid value' );
+    is( $pair_msg, 'Invalid value for SearchRefreshInterval', 'Named the offending option' );
+    is( $loadedsearch1->GetOption('CalendarColorMode'), 'status',
+        'The valid option in that batch was not stored either' );
+    is( $loadedsearch1->GetOption('SearchRefreshInterval'), -1,
+        'The refresh interval was left alone' );
+}
+
+diag('Test option validation in Create');
+{
+    # Create hands its content to SetContent without going through SetOption.
+    my $search = RT::SavedSearch->new( RT->SystemUser );
+    my ( $ok, $msg ) = $search->Create(
+        Name        => 'invalid option search',
+        Type        => 'Ticket',
+        PrincipalId => RT->System->Id,
+        Content     => { Query => 'Queue = "General"', %invalid },
+    );
+    ok( !$ok, "Create refused the content: $msg" );
+    like( $msg, qr/Invalid value for/, 'Create said which option was unacceptable' );
+
+    my $missing = RT::SavedSearch->new( RT->SystemUser );
+    $missing->LoadByCols( Name => 'invalid option search', Type => 'Ticket', PrincipalId => RT->System->Id );
+    ok( !$missing->Id, 'No half-built saved search was left behind' );
+}
+
 # See if it can be used to search for tickets.
 my $tickets = RT::Tickets->new($curruser);
 $tickets->FromSQL($loadedsearch1->Content->{Query});
@@ -174,6 +245,16 @@ is($tickets->Count, 1, "Found a ticket");
 my $loadedsearch4 = RT::SavedSearch->new($curruser);
 $loadedsearch4->Load($othersearch->Id);
 isnt($loadedsearch4->Name, $othersearch->Name, "Can not access othersearch");
+is( $loadedsearch4->Content, undef, 'Can not read the content of othersearch' );
+
+( $ret, $msg ) = $loadedsearch4->SetName('renamed');
+ok( !$ret, "othersearch NOT renamed: $msg" );
+( $ret, $msg ) = $loadedsearch4->Delete;
+ok( !$ret, "othersearch NOT deleted: $msg" );
+
+$othersearch->Load( $othersearch->Id );
+is( $othersearch->Name, 'searchuser requested', 'othersearch keeps its name' );
+ok( !$othersearch->Disabled, 'othersearch is still enabled' );
 
 # Try to update an existing search.
 $loadedsearch1->SetContent( {'Format' => $format,

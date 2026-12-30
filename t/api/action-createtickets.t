@@ -669,6 +669,46 @@ my ( $global_update_id, $global_update_msg ) = save_template(
 ok( $global_update_id,
     "global admin can save a queue template that updates a ticket in another queue: $global_update_msg" );
 
+diag 'The Queue argument is still checked';
+
+# 6.0 templates take ObjectId, and Queue is only kept for backward compatibility
+my $by_queue = RT::Template->new($delegate_cu);
+my ( $by_queue_id, $by_queue_msg ) = $by_queue->Create(
+    Queue   => $workflow_queue->Id,
+    Name    => 'Cross Queue Create By Queue',
+    Type    => 'Simple',
+    Content => join( "\n", '===Create-Ticket: cross', 'Queue: ' . $other_queue->Name, 'ENDOFCONTENT', '' ),
+);
+ok( !$by_queue_id, 'delegate cannot save a cross queue template passing Queue' );
+is( $by_queue_msg, $denied, 'the cross queue create is denied' );
+
+diag 'The queue admin UI cannot save a template that reaches another queue';
+
+ok( $delegate->PrincipalObj->GrantRight( Object => $workflow_queue, Right => 'SeeQueue' ),
+    'granted SeeQueue on the workflow queue' );
+ok( $delegate->PrincipalObj->GrantRight( Object => RT->System, Right => 'ShowConfigTab' ),
+    'granted ShowConfigTab' );
+
+my ( $baseurl, $m ) = RT::Test->started_ok;
+ok( $m->login( 'workflow-admin', 'password' ), 'logged in as the delegate' );
+
+$m->get_ok( $baseurl . '/Admin/Queues/Template.html?Create=1&id=' . $workflow_queue->Id );
+$m->submit_form_ok(
+    {   form_name => 'ModifyTemplate',
+        fields    => {
+            Name    => 'Cross Queue Update Via UI',
+            Type    => 'Simple',
+            Content => join( "\n", '===Update-Ticket: ' . $other_ticket->Id, 'Subject: taken by the delegate', '' ),
+        },
+    },
+    'submitted a template that updates a ticket in another queue'
+);
+$m->text_contains( $denied, 'the UI shows why the template was refused' );
+
+my $via_ui = RT::Template->new( RT->SystemUser );
+$via_ui->LoadByCols( Name => 'Cross Queue Update Via UI', ObjectId => $workflow_queue->Id );
+ok( !$via_ui->Id, 'the template was not saved' );
+
 diag 'The workflow still runs against its own queue';
 
 my $scrip = RT::Scrip->new($delegate_cu);

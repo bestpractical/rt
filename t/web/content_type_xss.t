@@ -73,9 +73,9 @@ foreach my $strictness (1, 0) {
             my $ticket = RT::Test->last_ticket;
 
             $m->goto_ticket($ticket->id);
-            $m->follow_link(id => 'page-basics');
+            $m->follow_link(id => 'page-jumbo');
 
-            $m->form_name('TicketModify');
+            $m->form_name('TicketModifyAll');
             $m->field('Object-RT::Ticket-'.$ticket->id.'-CustomField-'.$cf->id.'-Upload', $HTML_Name);
 
             $m->submit;
@@ -83,7 +83,7 @@ foreach my $strictness (1, 0) {
 
             $m->goto_ticket($ticket->id);
 
-            $m->follow_link_ok( { url_regex => qr/$HTML_ShortName/ } );
+            $m->follow_link_ok( { url_regex => qr{Download/CustomFieldValue/\d+/\Q$HTML_ShortName\E} } );
             like( $m->response->header('Content-Type'),
                 qr/;\s*charset=/,
                 'Content-Type of text has charset',
@@ -129,7 +129,7 @@ foreach my $strictness (1, 0) {
 
             $m->goto_ticket($ticket->id);
 
-            $m->follow_link_ok( { url_regex => qr/$HTML_ShortName/ } );
+            $m->follow_link_ok( { url_regex => qr{Download/CustomFieldValue/\d+/\Q$HTML_ShortName\E} } );
             is($m->content_type, "text/plain", 'Content-Type of an unparseable type is text/plain');
             is($m->content, RT::Test->file_content($HTML_Name), "Text content matches");
             is($m->response->header('X-Content-Type-Options'), ($strictness ? 'nosniff' : ()), 'Has X-Content-Type-Options header');
@@ -336,6 +336,36 @@ diag 'single value custom field on an asset, sent as a bare hash';
     is( $web->status,                                  200,          'downloaded the value over the web UI' );
     is( $web->response->header('Content-Disposition'), 'attachment', 'web UI Content-Disposition' );
     like( $web->content, qr/\Qalert(1)\E/, 'web UI still served the content' );
+}
+
+diag 'user image';
+
+{
+    $user->PrincipalObj->GrantRight( Right => 'ModifySelf' );
+
+    my @tests = (
+        { name => 'svg with a leading space', type => ' image/svg+xml',   stored => 'image/svg+xml' },
+        { name => 'svg mislabeled as pdf',    type => ' application/pdf', stored => 'application/pdf' },
+    );
+
+    for my $test (@tests) {
+        my $res = $mech->put_json(
+            "/REST/2.0/user/" . $user->Id,
+            {   Image            => encode_base64($svg),
+                ImageContentType => $test->{type},
+            },
+            'Authorization' => $auth,
+        );
+        is( $res->code, 200, "updated the user with $test->{name}" );
+
+        $user->Load( $user->Id );
+        is( $user->ImageContentType, $test->{stored}, 'stored a canonical content type' );
+        is( $user->Image,            $svg,            'stored the image' );
+
+        $web->get( "$baseurl/Helpers/UserImage/" . $user->Id . "-" . $user->ImageSignature );
+        is( $web->status,                                  200,          'downloaded the user image' );
+        is( $web->response->header('Content-Disposition'), 'attachment', 'served as a download' );
+    }
 }
 
 sub check_headers {

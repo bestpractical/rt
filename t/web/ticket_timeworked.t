@@ -281,6 +281,12 @@ diag 'privileged users are unaffected';
             . '&Query=ObjectId=' . $ticket->id
             . '&Format=id,Field,OldValue,NewValue,TimeTaken' );
     $priv->content_contains( 'TimeWorked', 'the time change transaction is listed' );
+
+    for my $predicate ( "TimeWorker = 'root'", "TimeWorkedDate < '2000-01-01'" ) {
+        $priv->get_ok( '/Search/Results.tsv?Class=RT::Transactions&ObjectType=RT::Ticket'
+                . '&Query=ObjectId=' . $ticket->Id . " AND $predicate&Format=id" );
+        is( scalar( grep {/\S/} split /\n/, $priv->content ), 1, "searching on $predicate still filters" );
+    }
 }
 
 diag 'reports and charts still render';

@@ -66,3 +66,16 @@ diag("Test search context");
     my $saved_search_id = $m->form_name('BuildQuery')->value('SavedSearchId');
     edit_search_link_has($m, $saved_search_id);
 }
+
+# The form's submit target is resolved by the browser against the page the
+# component was loaded into, so a From argument is neither needed nor used.
+diag "SavedSearchSelectUser submits to the loading page";
+{
+    my $marker = 'FROM-ARGUMENT-SHOULD-NOT-BE-RENDERED';
+    $m->get_ok( $url . "/Views/Component/SavedSearchSelectUser?From=$marker" );
+
+    my $form = $m->dom->at('form');
+    is( $form->attr('action'), '?',   'form action is "?", resolved by the browser' );
+    is( $form->attr('method'), 'get', 'form submits with GET, which "?" clears the query for' );
+    $m->content_lacks( $marker, 'no passed argument is rendered' );
+}

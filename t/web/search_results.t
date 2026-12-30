@@ -34,16 +34,23 @@ $m->text_like( qr/alice.*bob.*richard/i, 'Order by Requestors ASC' );
 $m->follow_link_ok( { text_regex => qr/Requestor/ } );
 $m->text_like( qr/richard.*bob.*alice/i, , 'Order by Requestors DESC' );
 
-diag "Column alignment from the Format is escaped in the header";
+diag "Column alignment from the Format only maps to known classes";
 {
-    my $align = q{left" title="injected};
-    my $uri   = URI->new("$baseurl/Search/Results.html");
-    $uri->query_form( Query => 'id > 0', Format => "'__id__/ALIGN:$align'" );
+    my $uri = URI->new("$baseurl/Search/Results.html");
+    $uri->query_form( Query => 'id > 0', Format => "'__id__/ALIGN:center'" );
     $m->get_ok($uri);
 
     my $header = $m->dom->at('table.ticket-list th.collection-as-table');
-    unlike( $header->attr('class'), qr{injected}, 'an unknown alignment is not rendered' );
-    is( $header->attr('title'), undef, 'alignment adds no attribute of its own' );
+    like( $header->attr('class'), qr{\btext-center\b}, 'a known alignment is rendered as its class' );
+
+    my $align = q{left" title="injected};
+    $uri->query_form( Query => 'id > 0', Format => "'__id__/ALIGN:$align'" );
+    $m->get_ok($uri);
+
+    $header = $m->dom->at('table.ticket-list th.collection-as-table');
+    is_deeply( [ keys %{ $header->attr } ], ['class'], 'alignment adds no attribute of its own' );
+    unlike( $header->attr('class'), qr{injected|\btext-(?:start|center|end)\b},
+        'an unknown alignment is not rendered' );
 }
 
 diag "Test extended status column map when 'UseSQLForACLChecks' is false";

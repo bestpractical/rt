@@ -2,6 +2,7 @@ use strict;
 use warnings;
 
 use RT::Test tests => undef, plugins => ['RT::Extension::ShowSearchTest'];
+use JSON qw(from_json);
 
 my ($baseurl, $m) = RT::Test->started_ok;
 ok $m->login, 'logged in as root';
@@ -53,11 +54,16 @@ diag "Test ShowSearch with invalid short code";
     $m->get_ok( $baseurl . '/ShowSearchTest.html?sc=invalidcode123' );
     $m->content_contains( 'Search not found', 'Invalid short code shows error message' );
 
-    # ExpandShortenerCode logs a warning when the short code is not found
-    $m->next_warning_like( qr/Could not find short URL code invalidcode123/, 'Warning logged for unknown short code' );
+    # ExpandShortenerCode logs a warning each time the code is looked up and
+    # not found: once for the page itself and once from ShowSearch.
+    $m->next_warning_like( qr/Could not find short URL code invalidcode123/,
+        'Warning logged for unknown short code' );
+    $m->next_warning_like( qr/Could not find short URL code invalidcode123/,
+        'Second warning logged for unknown short code' );
 
     # ShowSearch logs an additional warning about the failed expansion
-    $m->next_warning_like( qr/Short code 'invalidcode123' did not expand|Could not find short URL code/, 'Additional warning logged' );
+    $m->next_warning_like( qr/Short code 'invalidcode123' did not expand/,
+        'Warning logged for the failed expansion' );
 }
 
 diag "Test ShowSearch with no parameters";
@@ -258,6 +264,193 @@ diag "Test Rows override preserved through pagination with SavedSearch";
     # If the fix works, sc's RowsPerPage=1 takes precedence over saved search's RowsPerPage=50
     $m->content_contains( 'Test ticket two for shortcode search', 'Page 2 shows second ticket' );
     $m->content_lacks( 'Test ticket one for shortcode search', 'Page 2 does not show first ticket (Rows override preserved via sc)' );
+}
+
+diag "Saved search options are validated server side";
+{
+    my $search = RT::SavedSearch->new( RT->SystemUser );
+    my ($search_id) = $search->Create(
+        Name        => 'options validation search',
+        Type        => 'Ticket',
+        PrincipalId => RT->System->Id,
+        Content     => { Query => 'Queue = "General"', Format => $format },
+    );
+    ok( $search_id, "Created system saved search: $search_id" );
+
+    # The options modal constrains these with a <select>, so the server must do
+    # its own checking of whatever actually arrives.
+    my %rejected = (
+        SearchRefreshInterval => '10s[window.RT_XSS_CANARY=1], click',
+        SearchDisplayMode     => 'Calendar"><script>window.RT_XSS_CANARY=1</script>',
+        CalendarColorMode     => 'status; window.RT_XSS_CANARY=1',
+    );
+
+    for my $option ( sort keys %rejected ) {
+        $m->post_ok(
+            $baseurl . '/Helpers/SavedSearchOptions',
+            { SavedSearchId => $search_id, $option => $rejected{$option} },
+        );
+
+        my $reloaded = RT::SavedSearch->new( RT->SystemUser );
+        $reloaded->Load($search_id);
+        is( $reloaded->GetOption($option), undef, "$option was not stored" );
+
+        $m->next_warning_like(
+            qr/Unable to update \Q$option\E from .*: Invalid value for \Q$option\E/,
+            "$option rejection was logged" );
+    }
+
+    # Sending an option twice arrives as an array reference, which is not a
+    # valid value for any of these either.
+    $m->post_ok(
+        $baseurl . '/Helpers/SavedSearchOptions',
+        [   SavedSearchId         => $search_id,
+            SearchRefreshInterval => 120,
+            SearchRefreshInterval => '10s[window.RT_XSS_CANARY=1], click',
+        ],
+    );
+
+    my $after_duplicate = RT::SavedSearch->new( RT->SystemUser );
+    $after_duplicate->Load($search_id);
+    is( $after_duplicate->GetOption('SearchRefreshInterval'), undef,
+        'A duplicated SearchRefreshInterval was not stored' );
+
+    $m->next_warning_like(
+        qr/Unable to update SearchRefreshInterval from .*: Invalid value for SearchRefreshInterval/,
+        'Duplicated SearchRefreshInterval rejection was logged' );
+
+    # Valid values still store, so the checks above are not blanket rejection.
+    my %accepted = (
+        SearchRefreshInterval => 120,
+        SearchDisplayMode     => 'Calendar',
+        CalendarColorMode     => 'status',
+    );
+
+    for my $option ( sort keys %accepted ) {
+        $m->post_ok(
+            $baseurl . '/Helpers/SavedSearchOptions',
+            { SavedSearchId => $search_id, $option => $accepted{$option} },
+        );
+
+        my $reloaded = RT::SavedSearch->new( RT->SystemUser );
+        $reloaded->Load($search_id);
+        is( $reloaded->GetOption($option), $accepted{$option}, "$option was stored" );
+    }
+}
+
+diag "Refresh interval is bounded interval data, not htmx trigger syntax";
+{
+    my $search = RT::SavedSearch->new( RT->SystemUser );
+    my ($search_id) = $search->Create(
+        Name        => 'refresh rendering search',
+        Type        => 'Ticket',
+        PrincipalId => RT->System->Id,
+        Content     => { Query => 'Queue = "General"', Format => $format },
+    );
+    ok( $search_id, "Created system saved search: $search_id" );
+
+    # A valid interval produces the auto-refresh trigger, so we know the
+    # SearchRefreshInterval option reaches hx-trigger at all.
+    ok( $search->SetOption( SearchRefreshInterval => 120 ), 'Set refresh interval to 120' );
+
+    $m->get_ok( $baseurl . '/Views/Component/SavedSearch?SavedSearch=' . $search_id );
+    my $trigger = from_json( $m->res->header('HX-Trigger') // '{}' );
+    is( $trigger->{triggerChanged}, 'reload consume, every 120s[checkRefreshState(this)]',
+        'Valid interval renders the expected htmx trigger' );
+
+    # Rendering checks the stored value for itself, so a value already in the
+    # database from before the options were validated is still handled.
+    my $content = $search->Content;
+    $content->{SearchRefreshInterval} = '10s[window.RT_XSS_CANARY=1], click';
+    ok( $search->_SetContent($content), 'Stored a refresh interval bypassing validation' );
+
+    $m->get_ok( $baseurl . '/Views/Component/SavedSearch?SavedSearch=' . $search_id );
+    $trigger = from_json( $m->res->header('HX-Trigger') // '{}' );
+    ok( !exists $trigger->{triggerChanged},
+        'No auto-refresh trigger is emitted for an unusable refresh interval' );
+    unlike( $m->res->header('HX-Trigger'), qr/RT_XSS_CANARY/,
+        'Stored refresh value does not reach the HX-Trigger header' );
+    $m->content_unlike( qr/RT_XSS_CANARY/,
+        'Stored refresh value does not reach the widget body' );
+
+    $m->next_warning_like( qr/Ignoring unusable SearchRefreshInterval in saved search $search_id/,
+        'Unusable stored refresh interval was logged' );
+
+    # The options modal reads the same stored value back to preselect the
+    # dropdown, and must not compare it numerically.
+    $m->get_ok( $baseurl . '/Helpers/SavedSearchOptions?SavedSearchId=' . $search_id );
+    $m->content_unlike( qr/RT_XSS_CANARY/,
+        'Stored refresh value does not reach the options modal' );
+
+    # A dashboard is the victim path from the report: a full page render, which
+    # also builds the widget's title link out of the same search content.
+    my $dashboard = RT::Dashboard->new( RT->SystemUser );
+    my ($dashboard_id) = $dashboard->Create(
+        Name        => 'refresh rendering dashboard',
+        PrincipalId => RT->System->Id,
+        Content     => {
+            Elements => [
+                {   Layout   => 'col-md-12',
+                    Elements => [
+                        [   {   portlet_type => 'search',
+                                id           => $search_id,
+                                description  => 'Ticket: refresh rendering search',
+                            }
+                        ],
+                    ],
+                },
+            ],
+        },
+    );
+    ok( $dashboard_id, "Created dashboard: $dashboard_id" );
+
+    $m->get_ok( $baseurl . '/Dashboards/' . $dashboard_id . '/refresh%20rendering%20dashboard' );
+    $m->content_unlike( qr/RT_XSS_CANARY/,
+        'Stored refresh value does not reach the dashboard page' );
+
+    $m->next_warning_like( qr/Ignoring unusable SearchRefreshInterval in saved search $search_id/,
+        'Dashboard render logged the unusable refresh interval' );
+}
+
+diag "Option selects are built from the values RT accepts";
+{
+    my $search = RT::SavedSearch->new( RT->SystemUser );
+    my ($search_id) = $search->Create(
+        Name        => 'option select search',
+        Type        => 'Ticket',
+        PrincipalId => RT->System->Id,
+        Content     => { Query => 'Queue = "General"', Format => $format },
+    );
+    ok( $search_id, "Created system saved search: $search_id" );
+
+    my @cases = (
+        { Option => 'SearchDisplayMode', Values => \@RT::SavedSearch::SEARCH_DISPLAY_MODES },
+        { Option => 'CalendarColorMode', Values => \@RT::SavedSearch::CALENDAR_COLOR_MODES },
+    );
+
+    $m->get_ok( $baseurl . '/Helpers/SavedSearchOptions?SavedSearchId=' . $search_id );
+
+    for my $case (@cases) {
+        my $select = $m->dom->at( 'select[name="' . $case->{Option} . '"]' );
+        ok( $select, "Found the $case->{Option} select" );
+
+        my @values = map { $_->attr('value') } $select->find('option')->each;
+        is_deeply( \@values, $case->{Values},
+            "$case->{Option} offers exactly the values SetOption accepts" );
+    }
+
+    # The stored value is the one marked selected.
+    ok( $search->SetOption( SearchDisplayMode => 'Calendar' ), 'Set display mode to Calendar' );
+    ok( $search->SetOption( CalendarColorMode => 'status' ),   'Set color mode to status' );
+
+    $m->get_ok( $baseurl . '/Helpers/SavedSearchOptions?SavedSearchId=' . $search_id );
+
+    for my $case ( [ SearchDisplayMode => 'Calendar' ], [ CalendarColorMode => 'status' ] ) {
+        my ( $option, $stored ) = @$case;
+        my @selected = map { $_->attr('value') }
+            $m->dom->find( 'select[name="' . $option . '"] option[selected]' )->each;
+        is_deeply( \@selected, [$stored], "$option preselects only the stored value" );
+    }
 }
 
 done_testing;
