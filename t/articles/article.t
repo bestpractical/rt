@@ -127,6 +127,40 @@ ok ($id, $msg);
 ok (!$val, $msg);
 is ($msg, $a7->loc('Name in use'), 'Name in use message');
 
+diag "Moving an article to a class takes CreateArticle there";
+
+my $limited = RT::Test->load_or_create_user( Name => "ScopedClassUser-$$" );
+ok( $limited->Id, 'Created a user with rights on ' . $class1->Name );
+
+my $principal = $limited->PrincipalObj;
+ok( $principal->GrantRight( Object => $class1, Right => $_ ), "Granted $_ on " . $class1->Name )
+    for qw/ShowArticle CreateArticle ModifyArticle/;
+
+my $a8 = RT::Article->new( RT::CurrentUser->new($limited) );
+( $id, $msg ) = $a8->Create( Class => $class1->id, Name => "ScopedClassAcl$$" );
+ok( $id, $msg );
+
+( $val, $msg ) = $a8->SetClass( $class2->id );
+ok( !$val, $msg );
+is( $msg, $a8->loc('Permission Denied'), 'Permission Denied message' );
+
+( $val, $msg ) = $a8->SetClass( $class2->Name );
+ok( !$val, $msg );
+is( $msg, $a8->loc('Permission Denied'), 'Permission Denied message' );
+
+( $val, $msg ) = $a8->SetClass( $class1->id );
+is( $msg, $a8->loc('That is already the current value'), 'No-op class set' );
+
+ok( $principal->GrantRight( Object => $class2, Right => 'CreateArticle' ),
+    'Granted CreateArticle on ' . $class2->Name );
+
+( $val, $msg ) = $a8->SetClass( $class2->id );
+ok( $val, $msg );
+
+my $a8_reload = RT::Article->new( RT->SystemUser );
+$a8_reload->Load( $a8->id );
+is( $a8_reload->__Value('Class'), $class2->id, 'Article moved to ' . $class2->Name );
+
 
 # NOT OK
 #$RT::Handle->SimpleQuery("DELETE FROM Links");

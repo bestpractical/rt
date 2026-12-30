@@ -214,4 +214,49 @@ ok $user && $user->id, 'loaded or created user';
   like($msg, qr/Only tickets can be merged/);
 }
 
+# rights on the merge target are still checked inside an Atomic block on the source
+{
+    my $queue = RT::Queue->new(RT->SystemUser);
+    my ($qid, $qmsg) = $queue->Create(Name => 'MergeRights-'.rand(25));
+    ok($qid, $qmsg);
+
+    my $other_queue = RT::Queue->new(RT->SystemUser);
+    my ($oid, $omsg) = $other_queue->Create(Name => 'MergeRightsOther-'.rand(25));
+    ok($oid, $omsg);
+
+    my $user = RT::Test->load_or_create_user(Name => 'merger');
+    ok(
+        RT::Test->add_rights(
+            {   Principal => $user,
+                Object    => $queue,
+                Right     => [qw(SeeQueue ShowTicket CreateTicket ModifyTicket)],
+            },
+        ),
+        'granted rights on one queue only'
+    );
+
+    my $theirs = RT::Ticket->new(RT->SystemUser);
+    my ($their_id, undef, $their_msg) = $theirs->Create(
+        Queue   => $other_queue->id,
+        Subject => 'Merge test. out of reach',
+    );
+    ok($their_id, $their_msg);
+
+    my $mine = RT::Ticket->new(RT::CurrentUser->new($user));
+    my ($my_id, undef, $my_msg) = $mine->Create(
+        Queue   => $queue->id,
+        Subject => 'Merge test. their own',
+    );
+    ok($my_id, $my_msg);
+
+    $mine->Atomic(sub {
+        my ($status, $msg) = $mine->MergeInto($their_id);
+        ok(!$status, "Cannot merge into a ticket without rights on it: $msg");
+    });
+
+    my $reloaded = RT::Ticket->new(RT->SystemUser);
+    $reloaded->Load($my_id);
+    is($reloaded->EffectiveId, $my_id, 'Ticket was not merged');
+}
+
 done_testing();

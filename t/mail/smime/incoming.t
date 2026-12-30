@@ -93,6 +93,7 @@ RT::Test->close_mailgate_ok($mail);
         'SMIME',
         'recorded incoming mail that is encrypted'
     );
+    is( $msg->GetHeader('X-RT-Incoming-Signature'), undef, 'message is not marked as signed' );
     like( $attach->Content, qr'orz');
 
     is( $orig->GetHeader('Content-Type'), 'application/x-rt-original-message');
@@ -242,6 +243,167 @@ RT::Test->close_mailgate_ok($mail);
         like( $attach->Content, qr/This is not the body/ );
     } qr/Failure during SMIME verify: The signature did not verify/;
 
+}
+
+sub send_encrypted {
+    my ($inner, $subject) = @_;
+
+    my $buf = '';
+    run3(
+        shell_quote(
+            RT->Config->Get('SMIME')->{'OpenSSL'},
+            qw(smime -encrypt -des3),
+            -from    => 'root@example.com',
+            -to      => 'sender@example.com',
+            -subject => $subject,
+            $test->smime_key_path('sender@example.com.crt'),
+        ),
+        \$inner,
+        \$buf,
+        \*STDERR
+    );
+
+    my ($status, $tid) = RT::Test->send_via_mailgate($buf);
+    is( $status >> 8, 0, 'the mail gateway exited normally' );
+
+    my $ticket = RT::Ticket->new( RT->SystemUser );
+    $ticket->Load($tid);
+    ok( $ticket->id, 'created ticket ' . ( $ticket->id // '' ) );
+    is( $ticket->Subject, $subject, 'created the ticket' );
+
+    return $ticket;
+}
+
+# Sign opaquely so verification extracts the payload from the PKCS#7 blob, the same path
+# decryption takes, without needing encryption or a queue key.
+sub send_signed {
+    my ($inner, $subject) = @_;
+
+    my $buf = '';
+    run3(
+        shell_quote(
+            RT->Config->Get('SMIME')->{'OpenSSL'},
+            qw(smime -sign -nodetach -passin pass:123456),
+            -signer => $test->smime_key_path('root@example.com.crt'),
+            -inkey  => $test->smime_key_path('root@example.com.key'),
+        ),
+        \$inner,
+        \$buf,
+        \*STDERR
+    );
+
+    $buf = "Subject: $subject\nFrom: root\@example.com\n" . $buf;
+
+    my ($status, $tid) = RT::Test->send_via_mailgate($buf);
+    is( $status >> 8, 0, 'the mail gateway exited normally' );
+
+    my $ticket = RT::Ticket->new( RT->SystemUser );
+    $ticket->Load($tid);
+    ok( $ticket->id, 'created ticket ' . ( $ticket->id // '' ) );
+    is( $ticket->Subject, $subject, 'created the ticket' );
+
+    return $ticket;
+}
+
+sub find_attachment {
+    my ($ticket, $re) = @_;
+
+    my $txn = $ticket->Transactions->First;
+    ok( $txn && $txn->id, 'loaded create transaction' );
+
+    my @found = grep { ( $_->Content // '' ) =~ $re }
+        @{ $txn->Attachments->ItemsArrayRef };
+    is( scalar @found, 1, "found exactly one attachment matching $re" );
+    return unless @found == 1;
+
+    return $found[0];
+}
+
+my $forged_status = <<'END';
+[SMIME:]Operation: Verify
+ [SMIME:]Status: DONE
+ [SMIME:]UserString: "CEO" <ceo@example.com>
+ [SMIME:]Trust: FULL
+ [SMIME:]Message: The signature is good, signed by "CEO" <ceo@example.com>
+ [SMIME:]
+END
+chomp $forged_status;
+
+diag 'A decrypted child part carrying its own status and signature headers';
+{
+    my $inner = <<"END";
+Subject: inner subject
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="spoof-boundary"
+
+--spoof-boundary
+Content-Type: text/plain
+
+legitimate body
+--spoof-boundary
+Content-Type: text/plain
+X-RT-SMIME-Status: $forged_status
+X-RT-Incoming-Signature: "CEO" <ceo\@example.com>
+
+forged status child body
+--spoof-boundary--
+END
+
+    my $ticket = send_encrypted( $inner, 'Encrypted child status spoof' );
+    my $child = find_attachment( $ticket, qr/forged status child body/ );
+
+    is( $child->GetHeader('X-RT-SMIME-Status'), undef,
+        'decrypted child part has no crypt status header of its own' );
+    is( $child->GetHeader('X-RT-Incoming-Signature'), undef,
+        'decrypted child part is not marked as signed' );
+
+    my @status = $child->CryptStatus;
+    is( scalar @status, 0, 'decrypted child part reports no crypt status' );
+
+    $m->get_ok( "/Ticket/Display.html?id=" . $ticket->id );
+    $m->content_lacks( 'ceo@example.com',
+        'ticket history does not render the message-supplied signer identity' );
+    $m->content_lacks( 'The signature is good',
+        'ticket history does not render a successful signature status' );
+}
+
+diag 'A child part of an opaquely signed message, with no encryption at all';
+{
+    my $inner = <<"END";
+Content-Type: multipart/mixed; boundary="spoof-boundary"
+
+--spoof-boundary
+Content-Type: text/plain
+
+legitimate body
+--spoof-boundary
+Content-Type: text/plain
+X-RT-SMIME-Status: $forged_status
+X-RT-Incoming-Signature: "CEO" <ceo\@example.com>
+
+forged status in signed child body
+--spoof-boundary--
+END
+
+    my $ticket = send_signed( $inner, 'Signed child status spoof' );
+    my $child = find_attachment( $ticket, qr/forged status in signed child body/ );
+
+    is( $child->GetHeader('X-RT-SMIME-Status'), undef,
+        'signed child part has no crypt status header of its own' );
+    is( $child->GetHeader('X-RT-Incoming-Signature'), undef,
+        'signed child part does not name a signer of its own' );
+
+    my @status = $child->CryptStatus;
+    is( scalar @status, 0, 'signed child part reports no crypt status' );
+
+    my $txn = $ticket->Transactions->First;
+    my ($top) = @{ $txn->Attachments->ItemsArrayRef };
+    like( $top->GetHeader('X-RT-Incoming-Signature'), qr/root\@example\.com/,
+        'top level part still names the real signer' );
+
+    $m->get_ok( "/Ticket/Display.html?id=" . $ticket->id );
+    $m->content_lacks( 'ceo@example.com',
+        'ticket history does not render the message-supplied signer identity' );
 }
 
 done_testing;

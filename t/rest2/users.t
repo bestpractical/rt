@@ -228,6 +228,26 @@ diag "Test searching privileged/unprivileged users";
     is( $content->{'items'}[0]->{'id'}, 'quuz', "Found quuz user" );
 }
 
+diag "Creator and Created cannot be set on create";
+{
+    my $res = $mech->post_json(
+        "$rest_base_path/user",
+        {   Name         => 'corge',
+            EmailAddress => 'corge@example.com',
+            Creator      => RT->SystemUser->Id,
+            Created      => '2000-01-01 00:00:00',
+        },
+        'Authorization' => $auth,
+    );
+    is( $res->code, 201, 'User created' );
+
+    my $created = RT::User->new( RT->SystemUser );
+    $created->Load('corge');
+    ok( $created->Id, 'Loaded the new user' );
+    is( $created->Creator, $test_user->Id, 'Creator is the requesting user' );
+    isnt( substr( $created->Created, 0, 4 ), '2000', 'Created is the current time' );
+}
+
 $test_user->PrincipalObj->RevokeRight( Right => $_ ) for qw/SeeCustomField ShowUserHistory AdminUsers/;
 
 done_testing;

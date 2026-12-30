@@ -76,6 +76,43 @@ diag "Do not double encode &amp test";
 
 }
 
+diag "Quotes in HTML URL are escaped";
+{
+    my $url = 'http://bestpractical.com/rt#a"onmouseover="x';
+    my $escaped_url = $url;
+    RT::Interface::Web::EscapeHTML( \$escaped_url );
+    is_string(
+        make_clicky($m, "See $url here", 1),
+        qq[See <span class="clickylink"><a target="_blank" href="$escaped_url">$escaped_url</a></span> here],
+        "Quotes in HTML URL are escaped",
+    );
+}
+
+diag "Quotes in HTML transaction URL stay in href";
+{
+    my $url = 'http://bestpractical.com/rt#a"onmouseover="x';
+    my $ticket = RT::Test->create_ticket(
+        Queue   => 'General',
+        Subject => 'HTML clicky',
+        MIMEObj => MIME::Entity->build(
+            Type    => 'text/html',
+            Charset => 'UTF-8',
+            Data    => qq[<p>See $url here</p>],
+        ),
+    );
+    $m->goto_ticket( $ticket->id );
+
+    my @links = $m->dom->find('.messagebody span.clickylink a')->each;
+    is( scalar @links, 1, 'Found one clicky link' );
+    is_deeply(
+        [ sort keys %{ $links[0]->attr } ],
+        [ 'href', 'target' ],
+        'Link has only href and target attributes',
+    );
+    $m->dom_attr_is( $links[0], 'href', $url, 'href is the full URL' );
+    $m->dom_text_is( $links[0], $url, 'Link text is the full URL' );
+}
+
 sub make_clicky {
     my $m    = shift;
     my $text = shift;

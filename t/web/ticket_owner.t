@@ -12,8 +12,10 @@ my $user_a = RT::Test->load_or_create_user(
 );
 ok $user_a && $user_a->id, 'loaded or created user: ' . $user_a->Name;
 
+# RealName is the part of the default "Name (RealName)" owner label a user sets themselves.
+my $realname = RT::Test->xss_payload;
 my $user_b = RT::Test->load_or_create_user(
-    Name => 'user_b', Password => 'password',
+    Name => 'user_b', Password => 'password', RealName => $realname,
 );
 ok $user_b && $user_b->id, 'loaded or created user: ' . $user_b->Name;
 
@@ -129,6 +131,14 @@ diag "on reply correct owner is selected";
 
     my $form = $agent_a->form_name('TicketUpdate');
     is $form->value('Owner'), '', 'empty value selected';
+
+    $agent_a->no_injected_markup_ok('reply page with markup in the owner label');
+    $agent_a->dom_text_is(
+        'select[name="Owner"] option[value=""]',
+        "user_b ($realname) (Unchanged)",
+        'default label is the current owner label as plain text'
+    );
+
     $agent_a->submit;
 
     $ticket = RT::Ticket->new( RT->SystemUser );

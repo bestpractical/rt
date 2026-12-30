@@ -3,6 +3,7 @@ use strict;
 use warnings;
 
 use RT::Test tests => undef;
+use HTTP::Request::Common;
 
 use_ok 'RT::Articles';
 use_ok 'RT::Classes';
@@ -107,5 +108,35 @@ my $class_reload = RT::Class->new(RT->SystemUser);
 ($ok, $msg) = $class_reload->Load('Test Redirect');
 ok($ok, $msg);
 ok(!$class_reload->IncludeName, 'Class will not include article names');
+
+diag 'Include settings of a class the user cannot administer';
+{
+    my $class = RT::Class->new( RT->SystemUser );
+    ok( $class->Create( Name => 'Hidden class' ), 'created a class' );
+
+    my $delegate = RT::Test->load_or_create_user( Name => 'delegate', Password => 'password' );
+    ok( $delegate->id, 'created a user' );
+    ok( $delegate->PrincipalObj->GrantRight( Right => 'ShowConfigTab', Object => RT->System ), 'granted ShowConfigTab' );
+    ok( $delegate->PrincipalObj->GrantRight( Right => 'SeeClass', Object => RT->System ), 'granted SeeClass' );
+    ok( !$delegate->HasRight( Right => 'AdminClass', Object => $class ), 'no AdminClass on the class' );
+
+    ok( $m->login( 'delegate', 'password', logout => 1 ), 'logged in as the delegate' );
+
+    my $page = "$url/Admin/Articles/Classes/Modify.html";
+    $m->request( POST( $page, [ id => $class->id, Submitted => 1 ], Referer => $page . '?id=' . $class->id ) );
+    is( $m->status, 200, 'class page is still readable' );
+
+    my $check = RT::Class->new( RT->SystemUser );
+    $check->Load( $class->id );
+    ok( !$check->FirstAttribute('Skip-Name'),    'Skip-Name was not stored' );
+    ok( !$check->FirstAttribute('Skip-Summary'), 'Skip-Summary was not stored' );
+
+    ok( $delegate->PrincipalObj->GrantRight( Right => 'AdminClass', Object => $class ), 'granted AdminClass on the class' );
+    $m->request( POST( $page, [ id => $class->id, Submitted => 1, Enabled => 1 ], Referer => $page . '?id=' . $class->id ) );
+
+    $check = RT::Class->new( RT->SystemUser );
+    $check->Load( $class->id );
+    ok( $check->FirstAttribute('Skip-Name'), 'class include setting was stored with AdminClass' );
+}
 
 done_testing();

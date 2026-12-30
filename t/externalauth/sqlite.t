@@ -148,4 +148,51 @@ diag "test with user and pass in URL";
     is( $m->uri, $baseurl . '/SelfService/Closed.html?user=testuser;pass=password' );
 }
 
+diag "test with RestrictLoginReferrer";
+{
+    $m->no_warnings_ok;
+    RT::Test->stop_server;
+    RT->Config->Set( RestrictLoginReferrer => 1 );
+    ( $baseurl, $m ) = RT::Test->started_ok;
+
+    diag "off-site Referer";
+    {
+        my $m = RT::Test::Web->new;
+        $m->add_header( Referer => 'http://evil.example.net/' );
+        $m->get_ok("$baseurl/index.html?user=testuser&pass=password");
+        $m->content_contains( 'Use RT&#39;s login page to log in', 'login was refused' );
+
+        $m->delete_header('Referer');
+        $m->get_ok($baseurl);
+        $m->content_lacks( 'Logout', 'off-site login created no authenticated session' );
+        $m->warning_like( qr/REJECTED LOGIN for testuser/, 'logged the rejection' );
+    }
+
+    diag "no Referer";
+    {
+        my $m = RT::Test::Web->new;
+        $m->add_header( Referer => undef );
+        $m->get_ok("$baseurl/index.html?user=testuser&pass=password");
+        $m->content_contains( 'Use RT&#39;s login page to log in', 'login was refused' );
+
+        $m->get_ok($baseurl);
+        $m->content_lacks( 'Logout', 'refererless login created no authenticated session' );
+        $m->warning_like( qr/REJECTED LOGIN for testuser/, 'logged the rejection' );
+    }
+
+    diag "login page Referer";
+    {
+        my $m = RT::Test::Web->new;
+        $m->get_ok($baseurl);
+        $m->add_header( Referer => $m->uri->as_string );
+        $m->submit_form_ok(
+            {   form_name => 'login',
+                fields    => { user => 'testuser', pass => 'password' },
+            },
+            'submitted the login form'
+        );
+        $m->content_contains( 'Logout', 'logged in from the login page' );
+    }
+}
+
 done_testing;

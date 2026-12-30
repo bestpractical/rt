@@ -374,4 +374,52 @@ diag "Test custom fields";
     is_deeply(\@txns, [['this', 'that']]);
 }
 
+my $hidden_queue = RT::Test->load_or_create_queue( Name => 'HiddenQueue' );
+
+my $norights = RT::Test->load_or_create_user(
+    Name     => 'norights',
+    Password => 'password'
+);
+
+my $seequeue = RT::Test->load_or_create_user(
+    Name     => 'seequeue',
+    Password => 'password'
+);
+$seequeue->PrincipalObj->GrantRight( Right => 'SeeQueue' );
+
+diag "a name lookup does not say whether the queue exists";
+
+{
+    my $taken  = show( norights => 'queue/HiddenQueue' );
+    my $unused = show( norights => 'queue/UnusedQueue' );
+
+    $taken->content_like( qr/No queue named HiddenQueue exists/,
+        'a queue the user can not see has no such name' );
+    $unused->content_like( qr/No queue named UnusedQueue exists/,
+        'an unused name has no such name' );
+    $taken->content_unlike( qr/Can't call method/,
+        'the lookup does not leak an internal error' );
+
+    my @bodies
+        = map { my $c = $_->content; $c =~ s/HiddenQueue|UnusedQueue/NAME/g; $c }
+        $taken, $unused;
+    is( $bodies[0], $bodies[1],
+        'the two responses differ only in the name echoed back' );
+
+    show( seequeue => 'queue/HiddenQueue' )
+        ->content_like( qr/^Name: HiddenQueue$/m,
+        'a visible queue still resolves by name' );
+}
+
+# REST/1.0 prefers an existing session cookie over the posted credentials, so
+# each request needs its own agent to run as the given user.
+sub show {
+    my ( $user, $spec, %args ) = @_;
+
+    my $agent = RT::Test::Web->new;
+    $agent->post( "$baseurl/REST/1.0/$spec",
+        [ user => $user, pass => 'password', format => 's', %args ] );
+    return $agent;
+}
+
 done_testing();

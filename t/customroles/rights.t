@@ -439,5 +439,63 @@ diag 'change queue from General to Specs' if $ENV{'TEST_VERBOSE'};
     engineer_has_rights_for_specs_individual($john => 0);
 }
 
-done_testing;
+my $queue = RT::Test->load_or_create_queue( Name => 'Support' );
+ok( $queue->id, 'created a queue' );
 
+my $role = RT::CustomRole->new( RT->SystemUser );
+my ( $ok, $msg ) = $role->Create(
+    Name       => 'Auditor-' . $$,
+    MaxValues  => 1,
+    LookupType => RT::Ticket->CustomFieldLookupType,
+);
+ok( $ok, 'created a custom role' ) or diag "error: $msg";
+( $ok, $msg ) = $role->AddToObject( $queue->id );
+ok( $ok, 'applied the custom role to the queue' ) or diag "error: $msg";
+
+my $delegate = RT::Test->load_or_create_user( Name => 'delegate' );
+ok( $delegate->id, 'created a user' );
+ok( !$delegate->HasRight( Right => 'AdminCustomRoles', Object => RT->System ), 'no AdminCustomRoles' );
+
+my $current_user = RT::CurrentUser->new($delegate);
+
+diag 'lookup type of a custom role without AdminCustomRoles';
+{
+    my $as_delegate = RT::CustomRole->new($current_user);
+    $as_delegate->Load( $role->id );
+    is( $as_delegate->id, $role->id, 'loaded the custom role as the delegate' );
+
+    my ( $ok, $msg ) = $as_delegate->SetLookupType( RT::Asset->CustomFieldLookupType );
+    ok( !$ok, 'the lookup type change was refused' );
+    is( $msg, 'Permission Denied', 'refused with permission denied' );
+
+    is( lookup_type($role), RT::Ticket->CustomFieldLookupType, 'lookup type is unchanged' );
+    is_deeply( [ applied_to($role) ], [ $queue->id ], 'the custom role is still applied to the queue' );
+}
+
+diag 'lookup type of a custom role with AdminCustomRoles';
+{
+    ok( $delegate->PrincipalObj->GrantRight( Right => 'AdminCustomRoles', Object => RT->System ),
+        'granted AdminCustomRoles' );
+
+    my $as_delegate = RT::CustomRole->new($current_user);
+    $as_delegate->Load( $role->id );
+
+    my ( $ok, $msg ) = $as_delegate->SetLookupType( RT::Asset->CustomFieldLookupType );
+    ok( $ok, 'changed the lookup type' ) or diag "error: $msg";
+    is( lookup_type($role), RT::Asset->CustomFieldLookupType, 'lookup type was changed' );
+    is_deeply( [ applied_to($role) ], [], 'applications of the custom role were dropped' );
+}
+
+sub lookup_type {
+    my $record = RT::CustomRole->new( RT->SystemUser );
+    $record->Load( shift->id );
+    return $record->LookupType;
+}
+
+sub applied_to {
+    my $records = RT::ObjectCustomRoles->new( RT->SystemUser );
+    $records->Limit( FIELD => 'CustomRole', VALUE => shift->id );
+    return map { $_->ObjectId } @{ $records->ItemsArrayRef };
+}
+
+done_testing;
