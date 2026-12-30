@@ -1,6 +1,7 @@
 use strict;
 use warnings;
 use RT::Test tests => undef;
+use Test::Warn;
 
 eval { require RT::MFA::TOTP; 1; } or do {
     plan skip_all => 'Unable to test without RT::MFA::TOTP';
@@ -35,6 +36,34 @@ diag 'SetTOTPEnrolled and SetTOTPSecret work';
         'TOTPSecret is stored encrypted with AES-256-GCM'
     );
     is( $user->TOTPSecretDecrypted, 'JBSWY3DPEHPK3PXP', 'TOTPSecretDecrypted returns plaintext' );
+}
+
+diag '_DecryptTOTPSecret uses an explicit key and logs only for the configured key';
+{
+    my $user       = RT::Test->load_or_create_user( Name => 'totp_key_test' );
+    my $configured = RT->Config->Get('SecretKey');
+
+    RT->Config->Set( SecretKey => 'explicit-key' );
+    my ( $ok, $msg ) = $user->SetTOTPSecret('JBSWY3DPEHPK3PXP');
+    RT->Config->Set( SecretKey => $configured );
+    ok( $ok, "Enrolled under a non-configured key: $msg" );
+
+    my $raw = $user->__Value('TOTPSecret');
+    is( $user->_DecryptTOTPSecret( $raw, 'explicit-key' ), 'JBSWY3DPEHPK3PXP', 'Decrypts with the key passed in' );
+
+    warnings_are {
+        is( $user->_DecryptTOTPSecret( $raw, 'wrong-key' ), '', 'Wrong explicit key returns empty string' );
+    }
+    [], 'Wrong explicit key logs nothing';
+
+    warning_like {
+        is( $user->_DecryptTOTPSecret($raw), '', 'Configured key returns empty string' );
+    }
+    qr/Failed to decrypt TOTP secret for user #@{[ $user->Id ]}: SecretKey may have changed/,
+        'Wrong configured key logs an error';
+
+    ( $ok, $msg ) = $user->ClearTOTPEnrollment;
+    ok( $ok, "Cleared enrollment: $msg" );
 }
 
 diag 'GenerateSecret returns a valid base32 string';
@@ -638,6 +667,109 @@ diag 'rt-importer drops TOTP enrollment from imported users';
     RT::User->PreInflate( $importer, 'RT::User-mfa_import_new', $data );
     ok( !exists $data->{TOTPSecret},   'New user data has no TOTP secret' );
     ok( !exists $data->{TOTPEnrolled}, 'New user data is not enrolled' );
+}
+
+diag 'rt-rotate-secret-key re-encrypts TOTP secrets under the configured key';
+{
+    my $new_key = RT->Config->Get('SecretKey');
+    my $old_key = 'old-secret-key';
+
+    my $enrolled = RT::Users->new( RT->SystemUser );
+    $enrolled->FindAllRows;
+    $enrolled->Limit( FIELD => 'TOTPSecret', OPERATOR => 'STARTSWITH', VALUE => 'gcm:' );
+    my $already = $enrolled->Count;
+
+    my %secret = ( mfa_rotate_enabled => 'JBSWY3DPEHPK3PXA', mfa_rotate_disabled => 'JBSWY3DPEHPK3PXB' );
+    my %user;
+    RT->Config->Set( SecretKey => $old_key );
+    for my $name ( sort keys %secret ) {
+        $user{$name} = RT::Test->load_or_create_user( Name => $name );
+        my ( $ok, $msg ) = $user{$name}->SetTOTPSecret( $secret{$name} );
+        ok( $ok, "Enrolled $name under the old key: $msg" );
+    }
+    RT->Config->Set( SecretKey => $new_key );
+    my ( $ok, $msg ) = $user{mfa_rotate_disabled}->SetDisabled(1);
+    ok( $ok, "Disabled mfa_rotate_disabled: $msg" );
+
+    my $corrupt = RT::Test->load_or_create_user( Name => 'mfa_rotate_corrupt' );
+    ( $ok, $msg ) = $corrupt->_Set( Field => 'TOTPSecret', Value => 'gcm:00:00:00', RecordTransaction => 0 );
+    ok( $ok, "Stored an undecryptable secret: $msg" );
+
+    my %raw  = map { $_ => $user{$_}->__Value('TOTPSecret') } keys %user;
+    my %txns = map { $_ => $user{$_}->Transactions->Count } keys %user;
+
+    my ( $fh, $key_file ) = File::Temp::tempfile( DIR => RT::Test->temp_directory );
+    print $fh "$old_key\n";
+    close $fh;
+
+    my $script = $RT::SbinPath . '/rt-rotate-secret-key';
+
+    my ( $ret, $out ) = RT::Test->run_and_capture( command => $script, after_open => sub { close $_[0] } );
+    is( $ret >> 8, 2, 'Exits 2 when no old key is entered' );
+    like( $out, qr/^No old key entered$/m, 'Reports the missing key' );
+
+    ( $ret, $out ) = RT::Test->run_and_capture(
+        command    => $script,
+        after_open => sub { print { $_[0] } "$old_key\n" },
+    );
+    is( $ret >> 8, 1, 'Dry run with the prompted key exits 1 when a secret cannot be decrypted' );
+    like(
+        $out,
+        qr/^Would re-encrypt 2 TOTP secret\(s\); $already already used the new key; 1 could not be decrypted\.$/m,
+        'Dry run uses the prompted key'
+    );
+
+    my ( $same_fh, $same_file ) = File::Temp::tempfile( DIR => RT::Test->temp_directory );
+    print $same_fh $new_key;
+    close $same_fh;
+    ( $ret, $out ) = RT::Test->run_and_capture( command => $script, 'old-key-file' => $same_file );
+    is( $ret >> 8, 2, 'Exits 2 when the old key matches the configured key' );
+    like( $out, qr/^The old key matches the configured \$SecretKey\./m, 'Reports the unchanged key' );
+
+    ( $ret, $out ) = RT::Test->run_and_capture( command => $script, 'old-key-file' => $key_file );
+    is( $ret >> 8, 1, 'Dry run exits 1 when a secret cannot be decrypted' );
+    like(
+        $out,
+        qr/^Would re-encrypt 2 TOTP secret\(s\); $already already used the new key; 1 could not be decrypted\.\n  #@{[ $corrupt->Id ]} mfa_rotate_corrupt\nDry run; rerun with --rotate to save changes\.$/m,
+        'Dry run reports counts and the undecryptable user'
+    );
+    for my $name ( sort keys %user ) {
+        my $reloaded = RT::User->new( RT->SystemUser );
+        $reloaded->Load( $user{$name}->Id );
+        is( $reloaded->__Value('TOTPSecret'), $raw{$name}, "Dry run leaves $name unchanged" );
+    }
+
+    ( $ret, $out ) = RT::Test->run_and_capture(
+        command        => $script,
+        'old-key-file' => $key_file,
+        args           => '--rotate',
+    );
+    is( $ret >> 8, 1, '--rotate exits 1 when a secret cannot be decrypted' );
+    like(
+        $out,
+        qr/^Re-encrypted 2 TOTP secret\(s\); $already already used the new key; 1 could not be decrypted\.$/m,
+        '--rotate reports counts'
+    );
+    for my $name ( sort keys %user ) {
+        my $reloaded = RT::User->new( RT->SystemUser );
+        $reloaded->Load( $user{$name}->Id );
+        isnt( $reloaded->__Value('TOTPSecret'), $raw{$name}, "$name has a new ciphertext" );
+        is( $reloaded->TOTPSecretDecrypted, $secret{$name}, "$name decrypts to the same secret under the new key" );
+        is( $reloaded->Transactions->Count, $txns{$name},   "No transaction recorded for $name" );
+    }
+    $corrupt->Load( $corrupt->Id );
+    is( $corrupt->__Value('TOTPSecret'), 'gcm:00:00:00', 'Undecryptable secret is left untouched' );
+
+    ( $ok, $msg ) = $corrupt->ClearTOTPEnrollment;
+    ok( $ok, "Cleared the undecryptable enrollment: $msg" );
+
+    ( $ret, $out ) = RT::Test->run_and_capture( command => $script, 'old-key-file' => $key_file );
+    is( $ret >> 8, 0, 'Rerun exits 0' );
+    like(
+        $out,
+        qr/^Would re-encrypt 0 TOTP secret\(s\); @{[ $already + 2 ]} already used the new key; 0 could not be decrypted\.$/m,
+        'Rerun skips secrets already under the new key'
+    );
 }
 
 done_testing;

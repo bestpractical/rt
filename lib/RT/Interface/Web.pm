@@ -2709,7 +2709,12 @@ sub RewriteInlineImages {
         for my $attach (@{$args{Related}}) {
             if (($attach->GetHeader('Content-ID') || '') =~ /^(<)?\Q$cid\E(?(1)>)$/) {
                 push @rewritten, $attach->Id;
-                return "$args{AttachmentPath}/" . $attach->TransactionId . '/' . $attach->Id;
+                if ( $attach->SHA ) {
+                    return "$args{AttachmentPath}/" . $attach->SHA;
+                }
+                else {
+                    return "$args{AttachmentPath}/" . $attach->TransactionId . '/' . $attach->Id;
+                }
             }
         }
 
@@ -2943,15 +2948,45 @@ sub ExtractImages {
                 $content_type = $1;
                 $content      = decode_base64($2);
             }
-            elsif ( $uri =~ m{^/(?:SelfService|Ticket)/Attachment/\d+/(\d+)} ) {
+            elsif ( $uri =~ m{^/(?:SelfService|Ticket)/Attachment/(?:\d+/(\d+)|(\w{64})$)} ) {
+                my ( $id, $sha ) = ( $1, $2 );
                 my $attachment = RT::Attachment->new( $args{CurrentUser} );
-                $attachment->Load($1);
-                if ( $attachment->CurrentUserCanSee ) {
+                if ($id) {
+                    $attachment->Load($id);
+                }
+                else {
+                    my $attachments = RT::Attachments->new( $args{CurrentUser} );
+                    $attachments->Columns('id');
+                    $attachments->Limit( FIELD => 'SHA', VALUE => $sha );
+
+                    if ( my $count = $attachments->Count ) {
+                        # Add pagination in case there are too many matched records.
+                        my $pages = int( $count / 1000 );
+                        $attachments->RowsPerPage(1000);
+                        my $page = 0;
+                        while ( $page <= $pages ) {
+                            $attachments->GotoPage($page);
+                            if ( my $first = $attachments->First ) {
+                                $attachment->Load( $first->Id );
+                                last;
+                            }
+                            $page++;
+                        }
+                    }
+                }
+
+                if ( !$attachment->Id ) {
+                    RT->Logger->warning( "Attachment " . ( $id ? "#$id" : $sha ) . " could not be loaded" );
+                }
+                elsif ( $attachment->CurrentUserCanSee ) {
                     $content_type = $attachment->ContentType;
                     $content      = $attachment->Content;
                 }
                 else {
-                    RT->Logger->warning( "Attachment #$1 is not visible to current user #" . $args{CurrentUser}->Id );
+                    RT->Logger->warning( "Attachment #"
+                            . $attachment->Id
+                            . " is not visible to current user #"
+                            . $args{CurrentUser}->Id );
                 }
             }
 
@@ -5493,7 +5528,7 @@ sub _UploadedFile {
     my $fh          = $cgi_object->upload($arg) or return undef;
     my $upload_info = $cgi_object->uploadInfo($fh);
 
-    my $filename = "$fh";
+    my $filename = Encode::decode( "UTF-8", "$fh" );
     $filename =~ s#^.*[\\/]##;
     binmode($fh);
     my $content = do { local $/; scalar <$fh>; };

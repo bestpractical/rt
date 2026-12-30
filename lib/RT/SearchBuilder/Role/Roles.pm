@@ -333,11 +333,11 @@ sub RoleLimit {
         # reverse op
         $args{OPERATOR} =~ s/!|NOT\s+//i;
 
-        # XXX: we have no way to build correct "Watcher.X != 'Y'" when condition
-        # "X = 'Y'" matches more then one user so we try to fetch two records and
-        # do the right thing when there is only one exist and semi-working solution
-        # otherwise.
+        # Fetch up to two users matching "X = 'Y'". With at most one, exclude
+        # records having that user (or a group containing them) as a member;
+        # otherwise exclude records with any matching member, via a subquery.
         my $users_obj = RT::Users->new( $self->CurrentUser );
+        my $cf_unavailable;
         if ( $args{FIELD} =~ /^CustomField\.(?:(\w+)|\{(.+)\})$/i ) {
             my $cf_name = $1 || $2;
             my $cf      = RT::CustomField->new( $self->CurrentUser );
@@ -372,6 +372,9 @@ sub RoleLimit {
                     CASESENSITIVE => 0,
                 );
             }
+            else {
+                $cf_unavailable = 1;
+            }
         }
         else {
             $users_obj->Limit(
@@ -385,7 +388,15 @@ sub RoleLimit {
         my @users = @{ $users_obj->ItemsArrayRef };
 
         $group_members ||= $self->_GroupMembersJoin( GroupsAlias => $groups );
-        if ( @users <= 1 ) {
+        if ( $cf_unavailable ) {
+            $self->Limit(
+                %args,
+                FIELD    => 'id',
+                OPERATOR => '=',
+                VALUE    => 0,
+            );
+        }
+        elsif ( @users <= 1 ) {
             my $uid = 0;
             $uid = $users[0]->id if @users;
 
@@ -415,89 +426,47 @@ sub RoleLimit {
                 VALUE           => 'NULL',
             );
         } else {
+            $users_obj->RowsPerPage(0);
+            $users_obj->Columns('id');
+            my $members = $users_obj->BuildSelectQuery( PreferBind => 0 );
+
+            unless ( $is_shallow ) {
+                my $member_groups = RT::Groups->new( RT->SystemUser );
+                $member_groups->LimitToUserDefinedGroups;
+                my $cgm = $member_groups->Join(
+                    ALIAS1 => 'main',
+                    FIELD1 => 'id',
+                    TABLE2 => 'CachedGroupMembers',
+                    FIELD2 => 'GroupId',
+                );
+                $member_groups->Limit( ALIAS => $cgm, FIELD => 'Disabled', VALUE => 0 );
+                $member_groups->Limit(
+                    ALIAS      => $cgm,
+                    FIELD      => 'MemberId',
+                    OPERATOR   => 'IN',
+                    VALUE      => "($members)",
+                    QUOTEVALUE => 0,
+                );
+                $member_groups->Columns('id');
+                $member_groups->OrderBy;
+                $members .= ' UNION ' . $member_groups->BuildSelectQuery( PreferBind => 0 );
+            }
+
             $self->Limit(
                 LEFTJOIN   => $group_members,
-                FIELD      => 'GroupId',
-                OPERATOR   => '!=',
-                VALUE      => "$group_members.MemberId",
+                ALIAS      => $group_members,
+                FIELD      => 'MemberId',
+                OPERATOR   => 'IN',
+                VALUE      => "($members)",
                 QUOTEVALUE => 0,
             );
-            $users ||= $self->Join(
-                TYPE            => 'LEFT',
-                ALIAS1          => $group_members,
-                FIELD1          => 'MemberId',
-                TABLE2          => 'Users',
-                FIELD2          => 'id',
+            $self->Limit(
+                %args,
+                ALIAS    => $group_members,
+                FIELD    => 'id',
+                OPERATOR => 'IS',
+                VALUE    => 'NULL',
             );
-            if ( $args{FIELD} =~ /^CustomField\.(?:(\w+)|\{(.+)\})$/i ) {
-                my $cf_name = $1 || $2;
-                my $cf      = RT::CustomField->new( $self->CurrentUser );
-                $cf->LoadByCols( LookupType => RT::User->CustomFieldLookupType, Name => $cf_name );
-                if ( $cf->id && $cf->CurrentUserHasRight('SeeCustomField') ) {
-                    my $ocfvs = $self->NewAlias('ObjectCustomFieldValues');
-                    $self->Join(
-                        TYPE   => 'LEFT',
-                        ALIAS1 => $users,
-                        FIELD1 => 'id',
-                        ALIAS2 => $ocfvs,
-                        FIELD2 => 'ObjectId',
-                    );
-
-                    $self->Limit(
-                        LEFTJOIN        => $ocfvs,
-                        FIELD           => 'CustomField',
-                        VALUE           => $cf->id,
-                        ENTRYAGGREGATOR => 'AND',
-                    );
-
-                    $self->Limit(
-                        LEFTJOIN        => $ocfvs,
-                        FIELD           => 'Disabled',
-                        VALUE           => 0,
-                        ENTRYAGGREGATOR => 'AND',
-                    );
-
-                    $self->Limit(
-                        LEFTJOIN      => $ocfvs,
-                        ALIAS         => $ocfvs,
-                        OPERATOR      => $args{OPERATOR},
-                        FIELD         => 'Content',
-                        VALUE         => $args{VALUE},
-                        CASESENSITIVE => 0,
-                    );
-                    $self->Limit(
-                        %args,
-                        ALIAS    => $ocfvs,
-                        FIELD    => 'id',
-                        OPERATOR => 'IS',
-                        VALUE    => 'NULL',
-                    );
-                }
-                else {
-                    $self->Limit(
-                        %args,
-                        FIELD => 'id',
-                        VALUE => 0,
-                    );
-                }
-            }
-            else {
-                $self->Limit(
-                    LEFTJOIN      => $users,
-                    ALIAS         => $users,
-                    FIELD         => $args{FIELD},
-                    OPERATOR      => $args{OPERATOR},
-                    VALUE         => $args{VALUE},
-                    CASESENSITIVE => 0,
-                );
-                $self->Limit(
-                    %args,
-                    ALIAS         => $users,
-                    FIELD         => 'id',
-                    OPERATOR      => 'IS',
-                    VALUE         => 'NULL',
-                );
-            }
         }
     } else {
         # positive condition case
@@ -617,8 +586,9 @@ sub RoleLimit {
                 else {
                     $self->Limit(
                         %args,
-                        FIELD => 'id',
-                        VALUE => 0,
+                        FIELD    => 'id',
+                        OPERATOR => '=',
+                        VALUE    => 0,
                     );
                 }
             }

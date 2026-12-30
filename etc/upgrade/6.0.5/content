@@ -1,0 +1,34 @@
+use strict;
+use warnings;
+
+# The SHA column and its index also come with 5.0.12, so this step skips them
+# for an upgrade from 5.0.12 or later.
+our @Initial = (
+    sub {
+        my %args      = @_;
+        my $admin_dbh = $args{admin_dbh};
+        my $db_type   = RT->Config->Get('DatabaseType');
+
+        my $prefix = $db_type eq 'Oracle' ? RT->Config->Get('DatabaseUser') . '.' : '';
+        my $table  = $prefix . 'Attachments';
+        {
+            local $admin_dbh->{RaiseError} = 0;
+            local $admin_dbh->{PrintError} = 0;
+            if ( $admin_dbh->do("SELECT SHA FROM $table WHERE 1=0") ) {
+                RT->Logger->debug("SHA column already exists, skipping");
+                return;
+            }
+        }
+
+        my @sql = (
+            $db_type eq 'Oracle'
+            ? "ALTER TABLE $table ADD SHA VARCHAR2(64)"
+            : "ALTER TABLE $table ADD COLUMN SHA VARCHAR(64) NULL",
+            "CREATE INDEX ${prefix}Attachments5 ON $table (SHA)",
+        );
+
+        for my $statement (@sql) {
+            $admin_dbh->do($statement) or die "Couldn't run SQL query: $statement: " . $admin_dbh->errstr;
+        }
+    },
+);

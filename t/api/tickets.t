@@ -219,21 +219,7 @@ diag "Ticket role group members";
     is( $tickets->Count,     2,           'Found 2 ticket' );
 
     $tickets->FromSQL("Subject = 'test ticket role group' AND AdminCc.Name NOT LIKE 'a'");
-    TODO: {
-        local $TODO = <<EOF;
-Searching NOT LIKE with multiple users is not the opposite of "LIKE", e.g.
-
-    "alice", "bob" are AdminCcs of ticket 1, abc is AdminCc of ticket 2:
-    "AdminCc.Name LIKE 'a'" returns tickets 1 and 2.
-    "AdminCc.Name NOT LIKE 'a'" returns ticket 1 because it has AdminCc "bob" which doesn't match "a".
-
-EOF
-        ok( !$tickets->Count, 'No tickets found' );
-    }
-    if ( $tickets->Count ) {
-        is( $tickets->Count,     1,           'Found 1 ticket' );
-        is( $tickets->First->id, $ticket->id, 'Found the ticket' );
-    }
+    ok( !$tickets->Count, 'No tickets found' );
 
     $tickets->FromSQL("Subject = 'test ticket role group' AND AdminCcGroup = 'delegates'");
     is( $tickets->Count,     1,           'Found 1 ticket' );
@@ -542,6 +528,74 @@ diag "Ticket role group member custom fields";
     $tickets->FromSQL("Subject = 'test role member cfs' AND Owner.CustomField.{manager} = 'bob'");
     is( $tickets->Count,     1,           'Found 1 ticket' );
     is( $tickets->First->id, $ticket->id, 'Found the ticket' );
+}
+
+diag "Test negative searches on user custom fields of role members";
+{
+    my $cf = RT::CustomField->new( RT->SystemUser );
+    my ( $ret, $msg ) = $cf->Create(
+        Name       => 'department',
+        Type       => 'FreeformSingle',
+        LookupType => RT::User->CustomFieldLookupType,
+    );
+    ok( $ret,                                                "Created user cf: $msg" );
+    ok( $cf->AddToObject( RT::User->new( RT->SystemUser ) ), 'Applied user CF globally' );
+
+    my %user;
+    for ( [ eng1 => 'Engineering' ], [ eng2 => 'Engineering' ], [ sales1 => 'Sales' ] ) {
+        my ( $name, $department ) = @$_;
+        $user{$name} = RT::Test->load_or_create_user( Name => $name, EmailAddress => "$name\@example.com" );
+        ok( $user{$name}->AddCustomFieldValue( Field => 'department', Value => $department ),
+            "Set department of $name" );
+    }
+
+    my $engineers = RT::Test->load_or_create_group('Department engineers');
+    ok( $engineers->AddMember( $user{eng2}->PrincipalId ), 'Added eng2 to the group' );
+
+    my $queue = RT::Test->load_or_create_queue( Name => 'Departments' );
+    RT::Test->create_tickets(
+        { Queue   => $queue->Id },
+        { Subject => 'eng',   Requestor => ['eng1@example.com'] },
+        { Subject => 'sales', Requestor => ['sales1@example.com'] },
+        { Subject => 'mixed', Requestor => [ 'eng1@example.com', 'sales1@example.com' ] },
+        { Subject => 'group', Requestor => [ $engineers->PrincipalId ] },
+        { Subject => 'none' },
+    );
+
+    my $search_subjects = sub {
+        my $query   = shift;
+        my $tickets = RT::Tickets->new( shift || RT->SystemUser );
+        $tickets->FromSQL("Queue = 'Departments' AND $query");
+        return [ sort map { $_->Subject } @{ $tickets->ItemsArrayRef || [] } ];
+    };
+
+    is_deeply( $search_subjects->("Requestor.CustomField.{department} != 'Engineering'"),
+        [ 'none', 'sales' ], '!= excludes tickets with any matching member, including via a group' );
+    is_deeply( $search_subjects->("Requestor.CustomField.{department} NOT LIKE 'Engineering'"),
+        [ 'none', 'sales' ], 'NOT LIKE excludes tickets with any matching member, including via a group' );
+    is_deeply( $search_subjects->("Requestor.CustomField.{department} SHALLOW != 'Engineering'"),
+        [ 'group', 'none', 'sales' ], 'SHALLOW != ignores users in a member group' );
+    is_deeply( $search_subjects->("Requestor.CustomField.{department} != 'Sales'"),
+        [ 'eng', 'group', 'none' ], '!= with a single matching user excludes tickets with that member' );
+
+    my $viewer = RT::Test->load_or_create_user( Name => 'viewer' );
+    ok( $viewer->PrincipalObj->GrantRight( Right => 'ShowTicket' ), 'Granted ShowTicket' );
+    my $viewer_current_user = RT::CurrentUser->new( RT->SystemUser );
+    $viewer_current_user->Load( $viewer->Id );
+
+    is_deeply( $search_subjects->( "Requestor.CustomField.{department} != 'Engineering'", $viewer_current_user ),
+        [], 'No tickets found without SeeCustomField' );
+
+    my $tickets = RT::Tickets->new($viewer_current_user);
+    $tickets->FromSQL("Requestor.CustomField.{department} NOT LIKE 'Engineering'");
+    is( $tickets->Count, 0, 'No tickets found for NOT LIKE without SeeCustomField' );
+
+    $tickets->FromSQL("Requestor.CustomField.{department} LIKE 'Engineering'");
+    is( $tickets->Count, 0, 'No tickets found for LIKE without SeeCustomField' );
+
+    ok( $viewer->PrincipalObj->GrantRight( Right => 'SeeCustomField', Object => $cf ), 'Granted SeeCustomField' );
+    is_deeply( $search_subjects->( "Requestor.CustomField.{department} != 'Engineering'", $viewer_current_user ),
+        [ 'none', 'sales' ], 'Found tickets with SeeCustomField' );
 }
 
 done_testing;

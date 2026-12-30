@@ -284,6 +284,15 @@ scenarios where CreateTickets is used, like automatically creating a ticket
 in another queue based on some event. To get the most out of CreateTickets,
 a user with more rights will typically need to set them up.
 
+Link fields like C<Depends-On> and C<Refers-To> are not limited to the
+template's queue, because linking to tickets in other queues is a common part
+of automated workflows. CreateTickets adds links as the RT system user, so
+they are not checked against the transaction creator's rights or
+C<$StrictLinkACL>. A queue-level admin could therefore link the tickets
+their templates create or update to any ticket or other RT object by id,
+including ones they cannot see. The link does not let them see the other
+ticket or grant any other benefit.
+
 A C<SuperUser> or a user with the C<ExecuteCode> right is able to use Perl
 templates and add Perl code directly to the template sections, as shown
 in the examples above. Note that granting C<ExecuteCode> is a powerful right

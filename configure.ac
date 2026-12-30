@@ -479,6 +479,7 @@ AC_CONFIG_FILES([
                  etc/upgrade/time-worked-history
                  etc/upgrade/upgrade-articles
                  etc/upgrade/upgrade-assets
+                 etc/upgrade/upgrade-attachment-image-sha
                  etc/upgrade/upgrade-authtokens
                  etc/upgrade/upgrade-configurations
                  etc/upgrade/vulnerable-passwords
@@ -510,6 +511,7 @@ AC_CONFIG_FILES([
                  sbin/rt-serializer
                  sbin/rt-importer
                  sbin/rt-passwd
+                 sbin/rt-rotate-secret-key
                  sbin/rt-munge-attachments
                  sbin/rt-config
                  bin/rt-crontool

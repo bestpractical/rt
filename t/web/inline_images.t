@@ -44,7 +44,7 @@ diag "Testing inline images";
     is( $create_attachments->[2]->Content,     $image_content,      'Image attachment content is correct' );
 
     my $dom       = $m->dom;
-    my $image_url = 'Attachment/' . $create_txn->Id . '/' . $create_attachments->[2]->Id;
+    my $image_url = 'Attachment/' . $create_attachments->[2]->SHA;
     ok( $dom->at(qq{img[src="$image_url"]}), 'Image displayed inline' );
     $m->text_contains('Image displayed inline above');
 
@@ -97,7 +97,7 @@ diag "Testing quoted images";
     is( $correspond_attachments->[1]->ContentType, 'text/html',         'Second attachment is the html' );
     is( $correspond_attachments->[2]->ContentType, 'image/png',         'Third attachment is the image' );
     is( $correspond_attachments->[2]->Content,     $image_content,      'Image attachment content is correct' );
-    my $image_url = 'Attachment/' . $correspond_txn->Id . '/' . $correspond_attachments->[2]->Id;
+    my $image_url = 'Attachment/' . $correspond_attachments->[2]->SHA;
 
     $dom = $m->dom;
     ok( $dom->at(qq{img[src="$image_url"]}), 'Image displayed inline' );
