@@ -755,6 +755,33 @@ my $year = (localtime(time))[5] + 1900;
     $date->Set(Format => 'unknown', Value => '2014-01-14 00:00:00', Timezone => 'user' );
     ($ret, $start) = RT::Date::WeekStartDate($user, $date);
     is( $start->ISO( Timezone => 'user'), '2014-01-13 00:00:00', "Got Monday as default when passing Tuesday");
+
+    set_fixed_time("2026-12-31T12:00:00Z");
+    my @tests = (
+        [ 'Europe/Paris',        '2026-12-28', 'Monday', '2026-12-28 00:00:00', 'Monday from Monday' ],
+        [ 'Europe/Paris',        '2026-12-30', 'Monday', '2026-12-28 00:00:00', 'Monday from Wednesday' ],
+        [ 'Europe/Paris',        '2026-12-30 18:30:00', 'Monday', '2026-12-28 00:00:00', 'Monday from evening' ],
+        [ 'Europe/Paris',        '2027-01-03', 'Monday', '2026-12-28 00:00:00', 'previous Monday from Sunday' ],
+        [ 'Europe/Paris',        '2026-12-30', 'Sunday', '2026-12-27 00:00:00', 'Sunday from Wednesday' ],
+        [ 'Europe/Paris',        '2027-07-07', 'Monday', '2027-07-05 00:00:00', 'Monday in summer from Wednesday' ],
+        [ 'Europe/Paris',        '2027-07-06', 'Monday', '2027-07-05 00:00:00', 'Monday in summer from Tuesday' ],
+        [ 'Europe/Paris',        '2027-07-07', 'Sunday', '2027-07-04 00:00:00', 'Sunday in summer from Wednesday' ],
+        [ 'Europe/Paris',        '2027-03-31', 'Monday', '2027-03-29 00:00:00', 'Monday after DST starts on Sunday' ],
+        [ 'Europe/Paris',        '2027-03-24', 'Sunday', '2027-03-21 00:00:00', 'Sunday before DST starts' ],
+        [ 'Europe/Paris',        '2027-03-31', 'Sunday', '2027-03-28 00:00:00', 'Sunday that DST starts' ],
+        [ 'Europe/Paris',        '2027-11-03', 'Sunday', '2027-10-31 00:00:00', 'Sunday that DST ends' ],
+        [ 'Australia/Lord_Howe', '2026-10-07', 'Sunday', '2026-10-04 00:00:00', 'Sunday that 30-minute DST starts' ],
+    );
+
+    for my $test (@tests) {
+        my ( $tz, $input, $first_day, $expected, $name ) = @$test;
+        $current_user->UserObj->__Set( Field => 'Timezone', Value => $tz );
+        $date = RT::Date->new($current_user);
+        $date->Set( Format => 'unknown', Value => $input, Timezone => 'user' );
+        ( $ret, $start ) = RT::Date::WeekStartDate( $current_user, $date, $first_day );
+        is( $start->ISO( Timezone => 'user' ), $expected, "$tz user got $name" );
+    }
+    restore_time();
 }
 
 #TODO: AsString
