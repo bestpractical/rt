@@ -1,6 +1,6 @@
 use strict;
 use warnings;
-use RT::Test tests => undef, config => 'Set($DisplayTotalTimeWorked, 1);';
+use RT::Test tests => undef, config => q{Set($DisplayTotalTimeWorked, 1); Set($TimeTrackingFirstDayOfWeek, 'Sunday');};
 
 my ( $baseurl, $m ) = RT::Test->started_ok;
 ok( $m->login, "Logged in" );
@@ -194,6 +194,59 @@ diag "TimeWorkedReport queue filter works for both queue id and name";
     # Restore the default so later additions to this file are unaffected.
     $root->SetPreferences( $RT::System =>
             { %{ $root->Preferences($RT::System) || {} }, AutocompleteQueues => 0 } );
+}
+
+my ( %tz_user, %tz_mech );
+for my $tz ( 'Europe/Paris', 'America/Santiago' ) {
+    $tz_user{$tz} = RT::Test->load_or_create_user( Name => $tz, Password => 'password', Timezone => $tz );
+    ok( RT::Test->add_rights( { Principal => $tz_user{$tz}, Right => 'SuperUser' } ), "Granted SuperUser to $tz user" );
+    $tz_mech{$tz} = RT::Test::Web->new;
+    ok( $tz_mech{$tz}->login( $tz, 'password' ), "Logged in as $tz user" );
+}
+
+sub ticket_worked_on {
+    my $tz     = shift;
+    my $date   = shift;
+    my $ticket = RT::Test->create_ticket( Queue => 'General', Subject => "Worked on $date" );
+    my ( $ret, $msg ) = $ticket->Comment(
+        Content        => 'Work',
+        TimeTaken      => 30,
+        TimeWorker     => $tz_user{$tz}->Id,
+        TimeWorkedDate => $date,
+    );
+    ok( $ret, "Worked on ticket " . $ticket->Id . " on $date" );
+    return $ticket->Id;
+}
+
+sub found_ticket {
+    my $mech = shift;
+    my $id   = shift;
+    return $mech->find_link( url_regex => qr{/Ticket/Display\.html\?id=$id$} ) ? 1 : 0;
+}
+
+sub first_day {
+    my $mech = shift;
+    my @days = $mech->content =~ m{<h5[^>]*>([^<]+)</h5>}g;
+    return $days[0];
+}
+
+diag "Dates entered on a day that has no midnight";
+{
+    my $before = ticket_worked_on( 'America/Santiago', '2023-09-02' );
+    my $on     = ticket_worked_on( 'America/Santiago', '2023-09-03' );
+
+    my $mech = $tz_mech{'America/Santiago'};
+    $mech->get_ok("$baseurl/Tools/MyWeek.html?Date=2023-09-03");
+    is( first_day($mech), 'Sun, 03 Sep 2023', 'My Week starts on the entered date' );
+    ok( found_ticket( $mech, $on ), 'My Week shows ticket worked on the entered date' );
+
+    $mech->get_ok("$baseurl/Reports/TimeSearch.html?Query=id>0&StartDate=2023-09-03&EndDate=2023-09-03&DoSearch=1");
+    ok( !found_ticket( $mech, $before ), 'No ticket worked on the day before the entered dates' );
+    ok( found_ticket( $mech, $on ),      'Found ticket worked on the entered dates' );
+
+    $mech->get_ok("$baseurl/Reports/TimeWorkedReport.html?StartDate=2023-09-03&EndDate=2023-09-03");
+    ok( !found_ticket( $mech, $before ), 'No ticket worked on the day before in the report' );
+    ok( found_ticket( $mech, $on ),      'Found ticket worked on the entered dates in the report' );
 }
 
 done_testing();

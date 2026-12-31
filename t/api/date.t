@@ -459,6 +459,23 @@ my $year = (localtime(time))[5] + 1900;
         'DST fall-back: 1:30 AM in ambiguous hour resolves to EDT (first occurrence, 05:30 UTC)' );
 }
 
+{ # set+unknown format(Time::ParseDate) for times skipped when DST starts
+    my @tests = (
+        [ 'America/Santiago', '2023-09-03',          '2023-09-03 01:00:00', 'day that has no midnight west of UTC' ],
+        [ 'America/Santiago', '2023-09-03 00:30:00', '2023-09-03 01:30:00', 'time in the skipped hour west of UTC' ],
+        [ 'America/New_York', '2026-03-08 02:30:00', '2026-03-08 03:30:00', 'time in the skipped hour at 2am' ],
+        [ 'Asia/Beirut',      '2027-03-28',          '2027-03-28 01:00:00', 'day that has no midnight east of UTC' ],
+    );
+
+    for my $test (@tests) {
+        my ( $tz, $input, $expected, $name ) = @$test;
+        $current_user->UserObj->__Set( Field => 'Timezone', Value => $tz );
+        my $date = RT::Date->new($current_user);
+        $date->Set( Format => 'unknown', Value => $input );
+        is( $date->ISO( Timezone => 'user' ), $expected, "$tz user got an hour later for $name" );
+    }
+}
+
 { # set+unknown format with ISO 8601 T separator and Z suffix
     RT->Config->Set( Timezone => 'UTC' );
     $current_user->UserObj->__Set( Field => 'Timezone', Value => 'UTC' );
