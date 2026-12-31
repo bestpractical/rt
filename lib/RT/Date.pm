@@ -778,32 +778,15 @@ sub WeekStartDate {
         return (0, "Invalid day of week set for TimeTrackingFirstDayOfWeek");
     }
 
-    my $day = ($date->Localtime('user'))[6];
+    my @local = $date->Localtime('user');
     my $week_start = RT::Date->new($user);
 
-    if ( $day == $WEEK_INDEX{$first_day} ){
-        # Set to same day passed in
-        $week_start->Set( Format => 'unix', Value => $date->Unix );
-    }
-    else{
-        # Calculate date of first day of the week
-        require Time::ParseDate;
+    my $days_back = ( $local[6] - $WEEK_INDEX{$first_day} ) % 7;
 
-        # the module supports only legacy timezones like PDT or EST
-        # so parse date as GMT after applying user offset
-        # then apply user offset to the result
-        my $now    = time;
-        my $offset = ($date->Localtime( 'user', $now ))[9];
-
-        my $seconds = Time::ParseDate::parsedate(
-            "last $first_day",
-            NOW => $date->Unix + $offset,
-            GMT => 1,
-        );
-        $seconds -= $offset;
-
-        $week_start->Set( Format => 'unix', Value => $seconds );
-    }
+    # Go back from noon as days are not always 86400 seconds long.
+    my $noon = $date->Timelocal( 'user', 0, 0, 12, @local[ 3 .. 5 ] );
+    my @start = $date->Localtime( 'user', $noon - $days_back * 86400 );
+    $week_start->Set( Format => 'unix', Value => $date->Timelocal( 'user', 0, 0, 0, @start[ 3 .. 5 ] ) );
 
     return (1, $week_start, $first_day);
 }
