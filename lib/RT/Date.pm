@@ -803,13 +803,9 @@ sub SetDateToMidnightForDST {
     my $date = shift;
     return unless $date && $date->isa( 'RT::Date' );
 
-    my $user_hour = ( $date->Localtime( 'user' ) )[ 2 ];
-    if ( $user_hour == 23 ) {
-        $date->AddSeconds( 3600 );
-    }
-    elsif ( $user_hour == 1 ) {
-        $date->AddSeconds( -3600 );
-    }
+    # An hour later is always on the intended day.
+    my @local = $date->Localtime( 'user', $date->Unix + 3600 );
+    $date->Unix( $date->Timelocal( 'user', 0, 0, 0, @local[ 3 .. 5 ] ) );
 }
 
 =head2 AddSeconds SECONDS
