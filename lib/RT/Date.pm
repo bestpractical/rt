@@ -376,7 +376,7 @@ sub SetToMidnight {
     my %args = ( Timezone => '', @_ );
     my $new = $self->Timelocal(
         $args{'Timezone'},
-        0,0,0,($self->Localtime( $args{'Timezone'} ))[3..9]
+        0,0,0,($self->Localtime( $args{'Timezone'} ))[3..5]
     );
     return $self->Unix( $new );
 }
