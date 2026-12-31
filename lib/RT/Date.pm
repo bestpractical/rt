@@ -306,9 +306,15 @@ sub ParseByTimeParseDate {
     # apply timezone offset, looking it up at the estimated UTC time as the
     # naive epoch can fall in a different DST period
     my $offset = ($self->Localtime( $args{Timezone}, $date ))[9];
-    $date -= ($self->Localtime( $args{Timezone}, $date - $offset ))[9];
+    my $refined = ($self->Localtime( $args{Timezone}, $date - $offset ))[9];
 
-    return $date;
+    # A time skipped when DST starts matches neither offset, move it past the gap
+    # like Timelocal does.
+    if ( ($self->Localtime( $args{Timezone}, $date - $refined ))[9] != $refined ) {
+        $refined = $offset if $offset < $refined;
+    }
+
+    return $date - $refined;
 }
 
 =head2 ParseByDateTimeFormatNatural
