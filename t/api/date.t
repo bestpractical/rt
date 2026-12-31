@@ -539,6 +539,21 @@ my $year = (localtime(time))[5] + 1900;
     $date->SetToMidnight(Timezone => 'server');
     is($date->ISO, '2005-11-27 21:00:00', "server context");
 
+    my @tests = (
+        [ 'Europe/Paris',     '2027-03-28 13:00:00', '2027-03-28 00:00:00', 'midnight of the day DST starts' ],
+        [ 'Europe/Paris',     '2027-10-31 13:00:00', '2027-10-31 00:00:00', 'midnight of the day DST ends' ],
+        [ 'America/Santiago', '2023-09-03 12:00:00', '2023-09-03 01:00:00', 'first hour of the day with no midnight' ],
+    );
+
+    for my $test (@tests) {
+        my ( $tz, $input, $expected, $name ) = @$test;
+        $current_user->UserObj->__Set( Field => 'Timezone', Value => $tz );
+        $date->Set( Format => 'ISO', Value => $input );
+        $date->SetToMidnight( Timezone => 'user' );
+        is( $date->ISO( Timezone => 'user' ), $expected, "$tz user got $name" );
+    }
+    $current_user->UserObj->__Set( Field => 'Timezone', Value => 'Europe/Moscow' );
+
     RT->Config->Set( Timezone => 'UTC' );
 }
 
