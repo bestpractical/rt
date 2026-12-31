@@ -327,12 +327,12 @@ $txns->Limit(
 
 $txns->Limit(
     FIELD    => 'TimeWorkedDate',
-    VALUE    => $week_start->ISO(Time => 0),
+    VALUE    => $week_start->ISO(Time => 0, Timezone => 'user'),
     OPERATOR => '>=',
 );
 $txns->Limit(
     FIELD    => 'TimeWorkedDate',
-    VALUE    => $week_end->ISO(Time => 0),
+    VALUE    => $week_end->ISO(Time => 0, Timezone => 'user'),
     OPERATOR => '<',
     ENTRYAGGREGATOR => 'AND',
 );
