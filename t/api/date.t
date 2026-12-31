@@ -781,6 +781,26 @@ my $year = (localtime(time))[5] + 1900;
         ( $ret, $start ) = RT::Date::WeekStartDate( $current_user, $date, $first_day );
         is( $start->ISO( Timezone => 'user' ), $expected, "$tz user got $name" );
     }
+
+    @tests = (
+        [ 'Europe/Paris',        '2027-03-22', 7,  '2027-03-29 00:00:00', 'midnight a week later across DST start' ],
+        [ 'Europe/Paris',        '2027-10-25', 7,  '2027-11-01 00:00:00', 'midnight a week later across DST end' ],
+        [ 'Europe/Paris',        '2027-03-29', -7, '2027-03-22 00:00:00', 'midnight a week earlier across DST start' ],
+        [ 'Australia/Lord_Howe', '2026-10-01', 7,  '2026-10-08 00:00:00', 'midnight a week later across 30-min DST' ],
+        [ 'America/Santiago',    '2023-08-27', 7,  '2023-09-03 01:00:00', 'first hour of the day with no midnight' ],
+        [ 'America/Santiago',    '2023-09-03', 0,  '2023-09-03 01:00:00', 'the same day when it has no midnight' ],
+        [ 'America/Santiago',    '2023-09-03', 7,  '2023-09-10 00:00:00', 'midnight a week after the day with none' ],
+    );
+
+    for my $test (@tests) {
+        my ( $tz, $input, $days, $expected, $name ) = @$test;
+        $current_user->UserObj->__Set( Field => 'Timezone', Value => $tz );
+        $date = RT::Date->new($current_user);
+        $date->Set( Format => 'unknown', Value => $input, Timezone => 'user' );
+        $date->AddDays($days);
+        RT::Date::SetDateToMidnightForDST($date);
+        is( $date->ISO( Timezone => 'user' ), $expected, "$tz user got $name" );
+    }
     restore_time();
 }
 
