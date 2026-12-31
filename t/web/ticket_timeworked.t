@@ -249,4 +249,18 @@ diag "Dates entered on a day that has no midnight";
     ok( found_ticket( $mech, $on ),      'Found ticket worked on the entered dates in the report' );
 }
 
+diag "My Week for users ahead of UTC";
+{
+    my $first = ticket_worked_on( 'Europe/Paris', '2027-01-03' );
+    my $last  = ticket_worked_on( 'Europe/Paris', '2027-01-09' );
+    my $next  = ticket_worked_on( 'Europe/Paris', '2027-01-10' );
+
+    my $mech = $tz_mech{'Europe/Paris'};
+    $mech->get_ok("$baseurl/Tools/MyWeek.html?Date=2027-01-05");
+    is( first_day($mech), 'Sun, 03 Jan 2027', 'My Week starts on Sunday' );
+    ok( found_ticket( $mech, $first ), 'Found ticket worked on the first day of the week' );
+    ok( found_ticket( $mech, $last ),  'Found ticket worked on the last day of the week' );
+    ok( !found_ticket( $mech, $next ), 'No ticket worked on the first day of next week' );
+}
+
 done_testing();
