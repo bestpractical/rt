@@ -55,6 +55,14 @@ use base 'RT::Record';
 
 require RT::User;
 require RT::Util;
+require RT::AuthTokens;
+
+use Digest::SHA ();
+use Encode ();
+
+# UpdateLastUsed writes LastUsed at most this often, in seconds, so that a
+# client sending many requests doesn't cause a database write for each one.
+our $LAST_USED_GRANULARITY = 60;
 
 =head1 NAME
 
@@ -88,7 +96,7 @@ An optional date for when this token should expire.
 
 Returns a tuple of (status, msg) on failure and (id, msg, authstring) on
 success. Note that this is the only time the authstring will be directly
-readable (as it is stored in the database hashed like a password, so use
+readable (it is stored in the database only as a SHA-256 digest), so use
 this opportunity to capture it.
 
 =cut
@@ -118,10 +126,6 @@ sub Create {
     }
 
     my $crypted = $self->_CryptToken($token);
-    unless ( defined $crypted ) {
-        RT->Logger->error("Couldn't hash an auth token for user $args{Owner}");
-        return (0, $self->loc("Could not generate a secure token"));
-    }
 
     # delete Expires arg if it is empty
     delete $args{Expires} unless $args{Expires};
@@ -135,7 +139,7 @@ sub Create {
         return (0, $self->loc("Authentication token create failed: [_1]", $msg));
     }
 
-    my $authstring = $self->_BuildAuthString($self->Owner, $token);
+    my $authstring = $self->_BuildAuthString($self->Owner, $token, $id);
 
     return ($id, $self->loc('Authentication token created'), $authstring);
 }
@@ -195,16 +199,28 @@ sub Delete {
 
 =head2 UpdateLastUsed
 
-Sets the "last used" time, without touching "last updated"
+Sets the "last used" time, without touching "last updated".
+
+To avoid a database write on every request, the time is only written when
+it is unset or at least C<$RT::AuthToken::LAST_USED_GRANULARITY> seconds
+(default 60) away from now. When the write is skipped this returns true.
 
 =cut
 
 sub UpdateLastUsed {
     my $self = shift;
 
+    # Read with __Value, like the __Set below, to skip the ACL check on
+    # this per-request path. Diff is undef when LastUsed is unset. abs() so
+    # that a LastUsed in the future (e.g. after the clock was set back) is
+    # corrected rather than left alone until now catches up.
+    my $last_used = RT::Date->new( $self->CurrentUser );
+    $last_used->Set( Format => 'sql', Value => $self->__Value('LastUsed') );
+    my $age = $last_used->Diff;
+    return 1 if defined $age && abs($age) < $LAST_USED_GRANULARITY;
+
     my $now = RT::Date->new( $self->CurrentUser );
     $now->SetToNow;
-
     return $self->__Set(
         Field => 'LastUsed',
         Value => $now->ISO,
@@ -213,8 +229,25 @@ sub UpdateLastUsed {
 
 =head2 ParseAuthString AUTHSTRING
 
-Class method that takes as input an authstring and provides a tuple
-of (user id, token) on success, or the empty list on failure.
+Class method that takes as input an authstring and provides a list of
+(user id, token, token id) on success, or the empty list on failure.
+
+Two formats are accepted:
+
+=over 4
+
+=item C<2-E<lt>user idE<gt>-E<lt>token idE<gt>-E<lt>tokenE<gt>>
+
+The current format. The token id names the C<AuthTokens> row,
+so only that row has to be checked.
+
+=item C<1-E<lt>user idE<gt>-E<lt>tokenE<gt>>
+
+Created by older versions of RT. It does not name a row, so the token id
+in the returned list is C<undef>, and every token the user owns may have
+to be checked.
+
+=back
 
 =cut
 
@@ -222,13 +255,20 @@ sub ParseAuthString {
     my $class = shift;
     my $input = shift;
 
-    my ($version) = $input =~ s/^([0-9]+)-//
-        or return;
+    return unless defined $input;
+
+    $input =~ s/^([0-9]+)-// or return;
+    my $version = $1;
 
     if ($version == 1) {
         my ($user_id, $token) = $input =~ /^([0-9]+)-([0-9a-f]{32})$/i
             or return;
-        return ($user_id, $token);
+        return ($user_id, $token, undef);
+    }
+    elsif ($version == 2) {
+        my ($user_id, $token_id, $token) = $input =~ /^([0-9]+)-([0-9]+)-([0-9a-f]{32})$/i
+            or return;
+        return ($user_id, $token, $token_id);
     }
 
     return;
@@ -237,7 +277,13 @@ sub ParseAuthString {
 =head2 IsToken
 
 Analogous to L<RT::User/IsPassword>, without all of the legacy password
-forms.
+forms. Returns true if VALUE is this token's secret and the token has not
+expired.
+
+Tokens are stored as C<!sha256!> followed by the hex SHA-256 digest of the
+secret. Tokens stored by older versions of RT as bcrypt hashes are still
+accepted, and are rewritten in the SHA-256 form the first time they are
+successfully checked.
 
 =cut
 
@@ -261,33 +307,89 @@ sub IsToken {
 
     my $stored = $self->__Value('Token');
 
-    # If it's a new-style (>= RT 4.0) password, it starts with a '!'
+    # Stored tokens have the form !method!...
     my (undef, $method, @rest) = split /!/, $stored;
-    if ($method eq "bcrypt") {
-        if (RT::Util->can('constant_time_eq')) {
-            return 0 unless RT::Util::constant_time_eq(
-                $self->_CryptToken_bcrypt($value, @rest),
-                $stored,
-            );
-        } else {
-            return 0 unless $self->_CryptToken_bcrypt($value, @rest) eq $stored;
-        }
-        # Upgrade to a larger number of rounds if necessary
-        return 1 unless $rest[0] < RT->Config->Get('BcryptCost');
+    $method //= '';
+    if ($method eq "sha256") {
+        my $digest = $self->_CryptToken_sha256_hex($value);
+
+        # A well-formed stored digest is always 64 hex characters;
+        # constant_time_eq dies on a length mismatch, so reject a
+        # malformed row up front. Its length is not secret.
+        return 0 unless defined $rest[0] && length $rest[0] == length $digest;
+        return RT::Util::constant_time_eq( $digest, $rest[0] ) ? 1 : 0;
+    }
+    elsif ($method eq "bcrypt") {
+        return 0 unless RT::Util::constant_time_eq(
+            $self->_CryptToken_bcrypt($value, @rest),
+            $stored,
+        );
     }
     else {
         $RT::Logger->warn("Unknown hash method $method");
         return 0;
     }
 
-    # We got here by validating successfully, but with a legacy
-    # password form.  Update to the most recent form.
-    # The token was valid; if it cannot be rehashed right now, leave it in its
-    # old form rather than replacing a working token with nothing.
-    if ( defined( my $rehashed = $self->_CryptToken($value) ) ) {
-        $self->_Set( Field => 'Token', Value => $rehashed );
-    }
+    # A valid legacy bcrypt token: rewrite it as SHA-256, whatever its cost,
+    # so later checks skip bcrypt entirely.
+    $self->_Set( Field => 'Token', Value => $self->_CryptToken($value) );
     return 1;
+}
+
+=head2 TokenForSecret Owner => USERID, Id => TOKENID, Secret => SECRET
+
+Class method that returns the L<RT::AuthToken>, loaded as the system user,
+whose secret is SECRET and which belongs to Owner and has not expired, or
+nothing if there is none. Id is the token id from a version 2 auth string;
+leave it undefined for a version 1 auth string, which doesn't name a row.
+
+=cut
+
+sub TokenForSecret {
+    my $class = shift;
+    my %args  = (
+        Owner  => undef,
+        Id     => undef,
+        Secret => undef,
+        @_,
+    );
+
+    if ( defined $args{Id} ) {
+        my $token = RT::AuthToken->new( RT->SystemUser );
+        $token->Load( $args{Id} );
+        if ( $token->Id && $token->Owner == $args{Owner} ) {
+            return $token->IsToken( $args{Secret} ) ? $token : ();
+        }
+
+        # Hash and compare anyway, so that a missing token id or one owned
+        # by someone else costs the same as a wrong secret.
+        RT::Util::constant_time_eq( $class->_CryptToken_sha256_hex( $args{Secret} ), '0' x 64 );
+        return;
+    }
+
+    # Tokens stored as SHA-256 are unsalted, so find a migrated token by its
+    # digest. Only if none matches, try the tokens still stored as bcrypt,
+    # each of which costs a bcrypt check.
+    for my $limit (
+        [ OPERATOR => '=',          VALUE => $class->_CryptToken( $args{Secret} ) ],
+        [ OPERATOR => 'STARTSWITH', VALUE => '!bcrypt!' ],
+        )
+    {
+        for my $token ( $class->_OwnerTokens( $args{Owner}, @$limit ) ) {
+            return $token if $token->IsToken( $args{Secret} );
+        }
+    }
+    return;
+}
+
+sub _OwnerTokens {
+    my $class = shift;
+    my $owner = shift;
+
+    my $tokens = RT::AuthTokens->new( RT->SystemUser );
+    $tokens->LimitOwner( VALUE => $owner );
+    $tokens->Limit( FIELD => 'Token', @_ );
+    return @{ $tokens->ItemsArrayRef };
 }
 
 =head2 LastUsedObj
@@ -366,30 +468,42 @@ sub _GenerateToken {
     return RT::Util::random_hex(32);
 }
 
-=head2 _BuildAuthString
+=head2 _BuildAuthString USERID, TOKEN, TOKENID
 
-Takes a user id and token and provides an authstring for use in place of
-a (username, password) combo.
+Takes a user id, token and token id and provides a version 2 authstring
+for use in place of a (username, password) combo. See L</ParseAuthString>
+for the format.
 
 =cut
 
 sub _BuildAuthString {
-    my $self    = shift;
-    my $version = 1;
-    my $userid  = shift;
-    my $token   = shift;
+    my $self     = shift;
+    my $userid   = shift;
+    my $token    = shift;
+    my $token_id = shift;
 
-    return $version . '-' . $userid . '-' . $token;
+    return join '-', 2, $userid, $token_id, $token;
 }
 
+# Only used to verify legacy bcrypt rows; see IsToken.
 sub _CryptToken_bcrypt {
     my $self = shift;
     return $self->CurrentUser->UserObj->_GeneratePassword_bcrypt(@_);
 }
 
+sub _CryptToken_sha256_hex {
+    my $self  = shift;
+    my $value = shift;
+
+    # No salt and no key stretching: a token is 128 random bits, so it can't
+    # be guessed or found in a precomputed table, and a slow hash adds nothing.
+    return Digest::SHA::sha256_hex( Encode::encode( 'UTF-8', $value ) );
+}
+
 sub _CryptToken {
-    my $self = shift;
-    return $self->_CryptToken_bcrypt(@_);
+    my $self  = shift;
+    my $value = shift;
+    return join '!', '', 'sha256', $self->_CryptToken_sha256_hex($value);
 }
 
 sub Table { "AuthTokens" }

@@ -410,7 +410,7 @@ comment:
     };
 
     my $req = HTTP::Request->new(POST => $url);
-    $req->header('Authorization' => 'token 6-66-66666666666666666666666666666666');
+    $req->header('Authorization' => 'token 2-66-6-66666666666666666666666666666666');
     $req->header('Content-Type'  => 'application/json' );
     $req->header('Accept'        => 'application/json' );
     $req->content($json->encode($payload));

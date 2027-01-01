@@ -52,14 +52,13 @@ use strict;
 use warnings;
 
 use RT::AuthToken;
-use RT::AuthTokens;
 
 sub UserForAuthString {
     my $self = shift;
     my $authstring = shift;
     my $user = shift;
 
-    my ($user_id, $cleartext_token) = RT::AuthToken->ParseAuthString($authstring);
+    my ($user_id, $cleartext_token, $token_id) = RT::AuthToken->ParseAuthString($authstring);
     return unless $user_id;
 
     my $user_obj = RT::CurrentUser->new;
@@ -72,16 +71,14 @@ sub UserForAuthString {
         return unless $check_user->Id && $user_obj->Id == $check_user->Id;
     }
 
-    my $tokens = RT::AuthTokens->new(RT->SystemUser);
-    $tokens->LimitOwner(VALUE => $user_id);
-    while (my $token = $tokens->Next) {
-        if ($token->IsToken($cleartext_token)) {
-            $token->UpdateLastUsed;
-            return ($user_obj, $token);
-        }
-    }
+    my $token = RT::AuthToken->TokenForSecret(
+        Owner  => $user_id,
+        Id     => $token_id,
+        Secret => $cleartext_token,
+    ) or return;
 
-    return;
+    $token->UpdateLastUsed;
+    return ($user_obj, $token);
 }
 
 =head1 NAME
@@ -108,9 +105,25 @@ C<ManageAuthTokens>, you may generate, modify, and revoke tokens for
 other users as well by visiting Admin -> Users -> Select -> (user) ->
 Auth Tokens.
 
-Authentication tokens are stored securely (hashed and salted) in the
-database just like passwords, and so cannot be recovered after they are
-generated.
+Authentication tokens are stored in the database only as a SHA-256 digest,
+which can't be reversed, so a token cannot be recovered after it is
+generated. Unlike passwords, tokens are not salted or hashed with bcrypt:
+each token is 128 random bits, so it can't be guessed or looked up in a
+precomputed table, and a deliberately slow hash would only make every
+request slower. Tokens created by older versions of RT, which were stored
+with bcrypt, keep working and are converted to SHA-256 the first time each
+one is used.
+
+=head2 Auth string format
+
+The authentication token RT shows when a token is created has the form
+C<2-E<lt>user idE<gt>-E<lt>token idE<gt>-E<lt>secretE<gt>>, where the
+secret is 32 hexadecimal characters. Because it names the token, RT checks
+only that one token when you log in with it.
+
+Tokens created by older versions of RT have the form
+C<1-E<lt>user idE<gt>-E<lt>secretE<gt>>. They keep working; RT checks them
+against each of the user's tokens in turn.
 
 =head2 Expires Date
 
